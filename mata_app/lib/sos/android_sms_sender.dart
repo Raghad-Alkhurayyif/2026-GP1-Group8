@@ -20,6 +20,21 @@ class AndroidSmsSender implements SosSender {
   int _generation = 0;
 
   @override
+  Future<SosResult?> checkLine() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) {
+      return _failure('unsupported_device');
+    }
+    try {
+      final status = await _channel.invokeMethod<String>('checkLine');
+      return status == 'ready' ? null : _failure(status ?? 'unsupported_device');
+    } catch (_) {
+      // The check only decides which screen comes first. If it cannot run,
+      // preparation checks the line again before anything is sent.
+      return null;
+    }
+  }
+
+  @override
   Future<SosResult?> prepare(EmergencyContact contact) async {
     final generation = ++_generation;
     _contact = null;

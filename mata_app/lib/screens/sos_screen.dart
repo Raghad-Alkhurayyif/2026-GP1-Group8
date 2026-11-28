@@ -183,8 +183,12 @@ class _SosScreenState extends State<SosScreen> {
 
   String _viewKey(SosPhase phase) => switch (phase) {
     SosPhase.idle || SosPhase.checking => 'checking',
+    SosPhase.explainSos => 'explain-sos',
+    SosPhase.requestingPermission when _controller.explainsLocation =>
+      'explain-sos',
     SosPhase.explainLocation || SosPhase.requestingPermission => 'explain',
-    SosPhase.finished => 'finished-${_controller.result?.outcome.name}',
+    SosPhase.finished => 'finished-${_controller.result?.outcome.name}'
+        '-${_isNoLine(_controller.result) ? 'noline' : ''}',
     _ => phase.name,
   };
 
@@ -205,6 +209,10 @@ class _SosScreenState extends State<SosScreen> {
         );
       case SosPhase.noDefaultContact:
         return _noDefaultContact();
+      case SosPhase.explainSos:
+        return _explainSos(false);
+      case SosPhase.requestingPermission when _controller.explainsLocation:
+        return _explainSos(true);
       case SosPhase.explainLocation:
       case SosPhase.requestingPermission:
         return _explainLocation(phase == SosPhase.requestingPermission);
@@ -246,6 +254,43 @@ class _SosScreenState extends State<SosScreen> {
           onPressed: _openContacts,
         ),
         _TextAction(label: 'Close', onTap: _close),
+      ],
+    );
+  }
+
+  /// Shown once, the first time SOS is used on this phone (PBI-20). When
+  /// location access has never been asked for, it is explained here too,
+  /// so the first alert has one explanation screen, not two.
+  Widget _explainSos(bool requesting) {
+    final withLocation = _controller.explainsLocation;
+
+    return _Message(
+      icon: Icons.sms_outlined,
+      tone: _Tone.calm,
+      title: 'Before your first alert',
+      body:
+          'SOS sends a text message from your own phone number to '
+          '$_contactName, so it needs a phone line that can send text '
+          'messages.',
+      note: withLocation
+          ? 'It can also add your current location so $_contactName can '
+                'find you. It is used only for this alert and is never '
+                'stored, and SOS still works if you decline.'
+          : 'Your phone will ask you to allow Ma’ta to send text messages.',
+      footnote: withLocation
+          ? 'Your phone will ask for permission next.'
+          : 'You will see this only once.',
+      actions: [
+        MataButton(
+          label: 'Continue',
+          style: MataButtonStyle.cream,
+          loading: requesting,
+          onPressed: requesting ? null : _controller.continueAfterExplanation,
+        ),
+        _TextAction(
+          label: 'Cancel SOS',
+          onTap: requesting ? null : _controller.cancel,
+        ),
       ],
     );
   }
@@ -362,9 +407,58 @@ class _SosScreenState extends State<SosScreen> {
     );
   }
 
+  bool _isNoLine(SosResult? result) =>
+      result?.outcome == SosOutcome.failed &&
+      noLineReasons.contains(result?.reason);
+
+  /// The phone has no line that can send a text message, so SOS cannot
+  /// alert anyone from it. Calling is offered first (PBI-21).
+  Widget _noLine(SosResult result) {
+    final reason = result.reason;
+    final noPhone = reason == 'unsupported_device';
+
+    return _Message(
+      icon: Icons.sms_failed_outlined,
+      tone: _Tone.warning,
+      title: noPhone ? 'This device can’t send texts' : 'No line for texts',
+      body: noPhone
+          ? 'SOS sends a text message from your own phone number, and this '
+                'device has no phone line. Nothing was sent to $_contactName.'
+          : 'SOS sends a text message from your own phone number, but this '
+                'phone has no line ready to send one. Nothing was sent to '
+                '$_contactName.',
+      note: switch (reason) {
+        'unsupported_device' =>
+          'If this device can’t make calls, call $_emergencyNumber from any '
+              'phone nearby.',
+        'no_default_sim' =>
+          'If your phone has a line, choose it for text messages in your '
+              'phone’s settings, then try again.',
+        _ => 'Many phones can still call $_emergencyNumber without a line.',
+      },
+      actions: [
+        MataButton(
+          label: 'Call $_emergencyNumber',
+          icon: Icons.call_rounded,
+          style: MataButtonStyle.danger,
+          height: 56,
+          onPressed: _callEmergencyServices,
+        ),
+        if (!noPhone)
+          MataButton(
+            label: 'Try Again',
+            style: MataButtonStyle.ghost,
+            onPressed: _controller.retry,
+          ),
+        _TextAction(label: 'Close', onTap: _close),
+      ],
+    );
+  }
+
   Widget _finished() {
     final result = _controller.result;
     final testMode = isTestSender(_sender);
+    if (_isNoLine(result)) return _noLine(result!);
 
     switch (result?.outcome) {
       case SosOutcome.sent:
@@ -424,6 +518,9 @@ class _SosScreenState extends State<SosScreen> {
           body:
               'Your phone has no signal, so the message to $_contactName '
               'could not be sent. Please call emergency services.',
+          note:
+              'Emergency calls can often connect through another network '
+              'when text messages cannot.',
           actions: [
             MataButton(
               label: 'Call $_emergencyNumber',
@@ -448,19 +545,22 @@ class _SosScreenState extends State<SosScreen> {
           tone: _Tone.warning,
           title: 'Alert not sent',
           body: _failureMessage(result?.reason),
+          note: 'You can call the emergency services now.',
           actions: [
-            if (result?.retryAllowed == true)
-              MataButton(
-                label: 'Try Again',
-                style: MataButtonStyle.cream,
-                onPressed: _controller.retry,
-              ),
+            // Calling comes first: it does not depend on the text message.
             MataButton(
               label: 'Call $_emergencyNumber',
               icon: Icons.call_rounded,
               style: MataButtonStyle.danger,
+              height: 56,
               onPressed: _callEmergencyServices,
             ),
+            if (result?.retryAllowed == true)
+              MataButton(
+                label: 'Try Again',
+                style: MataButtonStyle.ghost,
+                onPressed: _controller.retry,
+              ),
             _TextAction(label: 'Close', onTap: _close),
           ],
         );
@@ -471,16 +571,9 @@ class _SosScreenState extends State<SosScreen> {
     'permission_denied' =>
       'Ma’ta needs permission to send text messages. Allow it in your '
           'phone’s settings, then try again. Nothing was sent.',
-    'unsupported_device' =>
-      'This phone cannot send text messages, so nothing was sent.',
-    'no_default_sim' =>
-      'No SIM is chosen for text messages. Choose one in your phone’s '
-          'settings, then try again. Nothing was sent.',
-    'sim_not_ready' || 'no_sim' =>
-      'Your SIM is missing, locked or not ready, so nothing was sent.',
     'sim_changed' =>
-      'The SIM for text messages changed during the countdown, so nothing '
-          'was sent. Please try again.',
+      'The line used for text messages changed during the countdown, so '
+          'nothing was sent. Please try again.',
     'invalid_contact' || 'invalid_arguments' =>
       '$_contactName’s saved number is not valid, so nothing was sent. '
           'Update it in Emergency Contacts.',
@@ -491,7 +584,9 @@ class _SosScreenState extends State<SosScreen> {
     'storage_error' || 'preparation_failed' || 'not_prepared' =>
       'Your phone could not get the message ready, so nothing was sent. '
           'Please try again.',
-    _ => 'The message to $_contactName could not be sent.',
+    _ =>
+      'The text message to $_contactName could not be sent, so nothing '
+          'went out.',
   };
 
   Widget _interrupted() {

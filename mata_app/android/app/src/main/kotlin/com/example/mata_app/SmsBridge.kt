@@ -49,6 +49,15 @@ class SmsBridge(private val activity: Activity, messenger: BinaryMessenger) {
                             activity.requestPermissions(arrayOf(Manifest.permission.SEND_SMS), PERMISSION_REQUEST)
                         }
                     }
+                    "checkLine" -> {
+                        // Needs no permission, so it can run before the
+                        // permission dialog and before the first-use note.
+                        try {
+                            result.success(lineProblem(SubscriptionManager.getDefaultSmsSubscriptionId()) ?: "ready")
+                        } catch (_: Exception) {
+                            result.success("unsupported_device")
+                        }
+                    }
                     "prepare" -> {
                         try {
                             val subscription = SubscriptionManager.getDefaultSmsSubscriptionId()
@@ -72,6 +81,12 @@ class SmsBridge(private val activity: Activity, messenger: BinaryMessenger) {
     private fun readiness(subscription: Int): String? {
         if (!activity.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)) return "unsupported_device"
         if (!granted()) return "permission_denied"
+        return lineProblem(subscription)
+    }
+
+    /** Whether the phone has a line ready to send a text, without the permission check. */
+    private fun lineProblem(subscription: Int): String? {
+        if (!activity.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)) return "unsupported_device"
         if (subscription < 0 || subscription == Int.MAX_VALUE) return "no_default_sim"
         val telephony = activity.getSystemService(TelephonyManager::class.java)
             .createForSubscriptionId(subscription)

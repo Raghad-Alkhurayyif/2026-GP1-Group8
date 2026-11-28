@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/widgets.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/emergency_contact.dart';
 
@@ -18,6 +19,13 @@ enum SosPhase {
   /// No default contact is set. Nothing will be sent; show the fallback
   /// (call emergency services or open contacts, PBI-21 AC 1).
   noDefaultContact,
+
+  /// The first SOS use on this phone. Explain that the alert is a text
+  /// message from the user's own phone number, so it needs a line that can
+  /// send one, then call [SosController.continueAfterExplanation] (PBI-20).
+  /// [SosController.explainsLocation] says whether the location is
+  /// explained on the same screen.
+  explainSos,
 
   /// The app has never asked for location. Show the explanation, then call
   /// [SosController.continueAfterExplanation] (PBI-23 AC 1).
@@ -67,9 +75,11 @@ class SosController extends ChangeNotifier with WidgetsBindingObserver {
     required SosSender sender,
     required LocationService locationService,
     required Future<EmergencyContact?> Function() loadDefaultContact,
+    SmsIntroRecord smsIntro = const SharedPreferencesSmsIntroRecord(),
     this.countdownSeconds = defaultCountdownSeconds,
   }) : assert(countdownSeconds > 0),
        _sender = sender, // ignore: prefer_initializing_formals
+       _smsIntro = smsIntro, // ignore: prefer_initializing_formals
        _location = locationService,
        // ignore: prefer_initializing_formals
        _loadDefaultContact = loadDefaultContact;
@@ -82,6 +92,8 @@ class SosController extends ChangeNotifier with WidgetsBindingObserver {
   final SosSender _sender;
   final LocationService _location;
   final Future<EmergencyContact?> Function() _loadDefaultContact;
+  final SmsIntroRecord _smsIntro;
+  bool _explainsLocation = false;
   EmergencyContact? _contact;
   bool _waitingToDispatch = false;
 
@@ -116,6 +128,10 @@ class SosController extends ChangeNotifier with WidgetsBindingObserver {
 
   SosResult? get result => _result;
 
+  /// During [SosPhase.explainSos]: whether location access has never been
+  /// asked for, so the same screen explains it too (PBI-23 AC 1).
+  bool get explainsLocation => _explainsLocation;
+
   /// The location fetched for the latest alert, once sending has it. The
   /// screen uses it to pick the emergency number for the country the user
   /// is in. Like the alert itself, it is never stored.
@@ -127,6 +143,7 @@ class SosController extends ChangeNotifier with WidgetsBindingObserver {
     SosPhase.checking,
     SosPhase.preparingSms,
     SosPhase.noDefaultContact,
+    SosPhase.explainSos,
     SosPhase.explainLocation,
     SosPhase.countingDown,
   }.contains(_phase);
@@ -143,6 +160,7 @@ class SosController extends ChangeNotifier with WidgetsBindingObserver {
     _result = null;
     _cancelReason = null;
     _expectedLocationProblem = null;
+    _explainsLocation = false;
     _contactName = null;
     _contact = null;
     _waitingToDispatch = false;
@@ -174,6 +192,35 @@ class SosController extends ChangeNotifier with WidgetsBindingObserver {
     }
     _contact = contact;
     _contactName = contact.name;
+
+    // A phone with no line that can text is told so straight away, with
+    // the call option, instead of being asked for a permission it cannot
+    // use (PBI-21).
+    SosResult? noLine;
+    try {
+      noLine = await _sender.checkLine();
+    } catch (_) {
+      noLine = null; // preparation checks the line again
+    }
+    if (run != _run) return;
+    if (noLine != null) {
+      _finishPreparation(noLine);
+      return;
+    }
+
+    bool introShown;
+    try {
+      introShown = await _smsIntro.wasShown();
+    } catch (_) {
+      introShown = true;
+    }
+    if (run != _run) return;
+    if (!introShown) {
+      _explainsLocation = await _location.needsExplanation();
+      if (run != _run) return;
+      _setPhase(SosPhase.explainSos);
+      return;
+    }
     if (!await _prepareSms(run)) return;
     await _prepareLocation(run);
   }
@@ -226,6 +273,27 @@ class SosController extends ChangeNotifier with WidgetsBindingObserver {
   /// dialog, then starts the countdown whatever the answer, because SOS
   /// works without a location too (PBI-23 AC 3).
   Future<void> continueAfterExplanation() async {
+    if (_phase == SosPhase.explainSos) {
+      final run = _run;
+      try {
+        await _smsIntro.markShown();
+      } catch (_) {
+        // shown again next time; SOS goes on
+      }
+      if (run != _run) return;
+      // The text message permission dialog comes first.
+      if (!await _prepareSms(run)) return;
+      if (_explainsLocation) {
+        // Already explained on the same screen, so ask straight away.
+        _setPhase(SosPhase.requestingPermission);
+        await _location.requestPermission();
+        if (run != _run) return;
+        await _startCountdown(run);
+      } else {
+        await _prepareLocation(run);
+      }
+      return;
+    }
     if (_phase != SosPhase.explainLocation) return;
     final run = _run;
     _setPhase(SosPhase.requestingPermission);
@@ -308,7 +376,9 @@ class SosController extends ChangeNotifier with WidgetsBindingObserver {
     if (_phase != SosPhase.finished || _result?.retryAllowed != true) return;
     // Explicit retry performs preparation and countdown again. Never blindly
     // redispatch a possibly sent alert. Retain this activation's recipient.
-    if (_contact == null) {
+    // After a missing line, start over so the line is checked first and
+    // the first-use explanation is not skipped.
+    if (_contact == null || noLineReasons.contains(_result?.reason)) {
       await activate();
       return;
     }
@@ -404,4 +474,25 @@ class SosController extends ChangeNotifier with WidgetsBindingObserver {
     _disposed = true;
     super.dispose();
   }
+}
+
+/// Remembers that the first-use explanation of SOS has been shown, so it
+/// appears only once on a phone. A yes/no flag; nothing else is stored.
+abstract class SmsIntroRecord {
+  Future<bool> wasShown();
+  Future<void> markShown();
+}
+
+class SharedPreferencesSmsIntroRecord implements SmsIntroRecord {
+  const SharedPreferencesSmsIntroRecord();
+
+  static const _key = 'sos.smsIntroShown';
+
+  @override
+  Future<bool> wasShown() async =>
+      (await SharedPreferences.getInstance()).getBool(_key) ?? false;
+
+  @override
+  Future<void> markShown() async =>
+      (await SharedPreferences.getInstance()).setBool(_key, true);
 }

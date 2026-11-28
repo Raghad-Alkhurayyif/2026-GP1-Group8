@@ -4,6 +4,15 @@ import '../models/emergency_contact.dart';
 /// How a send attempt ended (PBI-20, PBI-21, PBI-24).
 enum SosOutcome { sent, failed, noDefaultContact, noNetwork, partial, unknown }
 
+/// Reasons that mean the phone has no line ready to send a text message,
+/// as opposed to a send that was tried and failed (PBI-21).
+const Set<String> noLineReasons = {
+  'unsupported_device',
+  'no_default_sim',
+  'sim_not_ready',
+  'no_sim',
+};
+
 class SosResult {
   const SosResult({
     required this.outcome,
@@ -47,6 +56,11 @@ class SosResult {
 /// [send] should not throw. An exception after dispatch is conservatively
 /// treated as [SosOutcome.unknown], with no retry offered.
 abstract class SosSender {
+  /// Checks, without asking for any permission, whether the phone has a
+  /// line that can send a text message (PBI-21). Null means it has one; a
+  /// result means SOS cannot text anyone from this phone right now.
+  Future<SosResult?> checkLine();
+
   /// Freezes a recipient and resolves permission/SIM without dispatching.
   /// Null means ready; a result means preparation failed.
   Future<SosResult?> prepare(EmergencyContact contact);
@@ -65,6 +79,9 @@ class StubSosSender implements SosSender {
   final SosOutcome outcome;
   final String? contactName;
   final Duration delay;
+
+  @override
+  Future<SosResult?> checkLine() async => null;
 
   @override
   Future<SosResult?> prepare(EmergencyContact contact) async => null;

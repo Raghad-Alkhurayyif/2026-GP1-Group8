@@ -348,7 +348,8 @@ class _IntroCard extends StatelessWidget {
           Text(
             'You can save several people here. When you press SOS, '
             'Ma’ta alerts only one of them: the contact you choose in '
-            'advance as your default.',
+            'advance as your default. The alert is a text message sent '
+            'from your own phone number.',
             style: MataText.body(color: MataColors.muted, fontSize: 13.5),
           ),
           Align(
