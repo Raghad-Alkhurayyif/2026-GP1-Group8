@@ -398,6 +398,7 @@ class _EmergencyContactFormScreenState
   }
 }
 
+/// The switch that makes this contact the one SOS alerts.
 class _DefaultSwitch extends StatelessWidget {
   const _DefaultSwitch({
     required this.value,

@@ -3,7 +3,11 @@ package com.example.mata_app
 import android.app.Activity
 import android.telephony.SmsManager
 
-/** First callback per segment wins; only complete results are aggregated. */
+/**
+ * Collects the send result of each part of a long SMS and turns them into
+ * one status: sent, partial, no_sim, no_service, failed or unknown. The first
+ * callback per part wins; the status is decided once every part reported.
+ */
 internal class SmsSendResults(segmentCount: Int) {
     init { require(segmentCount > 0) }
     private val results = arrayOfNulls<Int>(segmentCount)

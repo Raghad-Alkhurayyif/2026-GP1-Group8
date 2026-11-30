@@ -114,6 +114,8 @@ abstract class CountryAccess {
   Future<String?> countryAt(double latitude, double longitude);
 }
 
+/// The real [CountryAccess]: asks Android through the 'mata/telephony'
+/// channel (MainActivity.kt) and reads the last known GPS position.
 class DeviceCountryAccess implements CountryAccess {
   DeviceCountryAccess();
 
@@ -169,8 +171,8 @@ class DeviceCountryAccess implements CountryAccess {
 ///
 /// The best answer is the GPS fix (from the alert or the last known
 /// position), then the mobile network's country, then the SIM card's
-/// country, then 112. Nothing is sent anywhere and nothing is stored. No step throws; a
-/// step that fails is skipped.
+/// country, then 112. Nothing is sent anywhere and nothing is stored. No
+/// step throws; a step that fails is skipped.
 class EmergencyNumberResolver {
   EmergencyNumberResolver({CountryAccess? access})
       : _access = access ?? DeviceCountryAccess();

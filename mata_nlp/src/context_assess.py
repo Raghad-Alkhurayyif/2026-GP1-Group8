@@ -1,41 +1,26 @@
 """
-CONTEXT ASSESSMENT - is a matched symptom actually asserted, about the patient,
-and happening now?
+Context assessment: is a matched symptom asserted, about the user, and
+happening now?
 
-Uses medspaCy's ConText algorithm when it is installed, and falls back to the
-hand-written rules in normalize.py when it is not. The fallback matters: the
-project must still run on a machine without a C++ compiler, and a marker should
-not have to install anything to see the code work.
-
-DIVISION OF LABOUR, and the reason for it:
-
-  all four axes -> local_context.py, the ConText algorithm over this project's
-                   own patient rule table
-  reinforcement -> medspaCy's ConText, where it is installed
-
-This used to be a split: negation local, the other three axes from medspaCy.
-That was wrong, and Aljoury's 200 sentences showed why - on a machine without
-medspaCy, "My son has a cough, not me" recorded the cough as the patient's own.
-A fallback that loses negation is obviously broken; one that loses the
-experiencer axis quietly lies. So the algorithm is implemented locally for all
-four axes and medspaCy is a second opinion.
-
-ConText's negation is tuned for CLINICAL NOTES, where "Denies: fever, cough,
-chest pain" means all three are denied - so a negation deliberately carries
-across commas. Patients do not write that way. "no fever, my head hurts" denies
-only the fever, and ConText denied the headache too. Measured on this project's
-own cases, ConText got 2 of 10 negations wrong that the local rules got right -
-which is why medspaCy may only ESCALATE a status, never clear one.
-
-The four axes:
+The four ConText axes:
 
     negation     "no fever"                    -> not present
-    experiencer  "my mother has asthma"        -> not the patient
+    experiencer  "my mother has asthma"        -> not the user
     temporality  "I had a fever last week"     -> not now
     certainty    "I was worried it was a flu"  -> not asserted
 
-Only a symptom that is asserted, about the patient, and current should reach
-the model as a positive feature.
+All four are decided by local_context.py over this project's patient rule
+table. That is the only engine the app uses.
+
+medspaCy's ConText can be switched on for comparison (prefer_medspacy=True).
+It was compared and not adopted: its negation carries across commas, as
+clinical notes need, so "no fever, my head hurts" denied the headache, and
+it marked an emergency red flag as historical because of a time expression
+three clauses away. When it is switched on it may only make a verdict
+stricter, never clear one.
+
+Only a symptom that is asserted, about the user and current becomes a
+positive feature.
 
 Owner: Aljoury.
 """
@@ -57,37 +42,9 @@ class ContextAssessor:
     that was passed as `normalised_text`.
     """
 
-    # DEFAULT: the local rules. medspaCy is opt-in, and the reason is not
-    # preference, it is reproducibility and one measured safety failure.
-    #
-    # The component used to prefer medspaCy whenever it happened to be
-    # installed. That made the shipped behaviour depend on an optional
-    # package: the same text, the same code, two different answers. Running
-    # the suite on a machine with medspaCy installed exposed what that costs.
-    #
-    #   1. `run_tests.py` dropped to 172/173. "my dad had a heart attack at 50
-    #      and now my chest hurts" lost BOTH chest-pain columns, because the
-    #      generic rules let "my dad had" scope forward over the patient's own
-    #      complaint. The local rules ask which kind of chest pain, correctly.
-    #
-    #   2. Worse, and the reason this is not a preference: in a long run-on
-    #      sentence containing "had a fever last week", medspaCy marked
-    #      `hemoptysis` - coughing up blood, an EMERGENCY red flag - as
-    #      HISTORICAL, along with shortness of breath and four abdominal pain
-    #      columns. A red flag suppressed by a time expression three clauses
-    #      away is exactly the failure this component exists to prevent. The
-    #      local rules return all three as asserted red flags.
-    #
-    #   3. Every number this project reports - 903 sentences, the 500-sentence
-    #      holdout, CADEC - was measured on the local rules, and web/layer1.js
-    #      ports ONLY the local rules. So with medspaCy active, `verify_web.py`
-    #      no longer guarantees anything: the Python and the browser silently
-    #      disagree.
-    #
-    # The old claim that medspaCy "only ever makes a verdict stricter" was
-    # true and misleading: stricter here means suppressing true positives,
-    # including red flags. Pass prefer_medspacy=True to compare the two
-    # engines (check_context.py does); nothing in the shipped path does.
+    # The local rules are the default and the only engine the app uses, so
+    # the result never depends on whether an optional package is installed.
+    # Every reported figure was measured on them.
     def __init__(self, prefer_medspacy=False):
         self.engine = "rules"
         self._nlp = None
@@ -98,15 +55,13 @@ class ContextAssessor:
     # ------------------------------------------------------------------ setup
     def _try_medspacy(self):
         """
-        Load a minimal medspaCy pipeline: a tokenizer, a sentence splitter and
-        ConText. Target matching is NOT delegated - this project's matcher has
-        a compositional parser and family logic that TargetRule cannot express.
+        Load a minimal medspaCy pipeline (tokenizer, sentence splitter and
+        ConText) for comparison. Matching stays in Layer 1.
         """
         try:
             import spacy
-            # Imported only to find out whether it is installed; medspaCy
-            # registers its spaCy components as a side effect of the import,
-            # so this is load-bearing even though nothing calls it.
+            # The import registers medspaCy's spaCy components, so it is
+            # needed even though nothing calls it directly.
             import medspacy  # noqa: F401
             from medspacy.context import ConText
         except Exception as exc:          # not installed, or a version mismatch
@@ -117,8 +72,7 @@ class ContextAssessor:
             try:
                 nlp = spacy.load("en_core_web_sm", disable=["ner", "lemmatizer"])
             except OSError:
-                # No model downloaded. A blank pipeline still tokenises, which
-                # is all ConText needs.
+                # No model downloaded; a blank pipeline still tokenises.
                 nlp = spacy.blank("en")
             if "sentencizer" not in nlp.pipe_names and not nlp.has_pipe("parser"):
                 nlp.add_pipe("sentencizer")
@@ -131,8 +85,8 @@ class ContextAssessor:
                 self._context.add(rules)
                 self.custom_rules = len(rules)
             except Exception as exc:
-                # The default clinical rule set still loads; it just will not
-                # fire on patient wording. Worth knowing, not worth failing.
+                # The default clinical rules still load; they just will not
+                # fire on patient wording.
                 self._rules_error = f"{type(exc).__name__}: {exc}"
             self._nlp = nlp
             self.engine = "medspacy"
@@ -163,10 +117,9 @@ class ContextAssessor:
         the user's untouched sentence, which ConText needs - it reads real
         punctuation and capitalisation.
 
-        All four axes come from the local rules. ConText, where it is
-        installed, may only ESCALATE a verdict - turn a `present` into family,
-        historical or uncertain - and may never clear one. See the note at the
-        top of this file for why its negation is not trusted.
+        All four axes come from the local rules. With medspaCy switched on,
+        it may only turn a `present` into family, historical or uncertain,
+        never the reverse (see the module docstring).
         """
         status = self._assess_rules(text, spans)
         if self._nlp is None:
@@ -181,72 +134,16 @@ class ContextAssessor:
             else:
                 extra = self._assess_medspacy(text, spans)
         except Exception as exc:
-            # Never lose a symptom to a library error - but do not hide it either.
+            # A library error must never lose a symptom; it is recorded instead.
             self.last_error = f"{type(exc).__name__}: {exc}"
             return status
 
         for i, s in extra.items():
-            # ESCALATE ONLY. ConText may move a symptom from `present` to one
-            # of the three exclusion axes; it may never move one back to
-            # `present`, and its negation verdict is ignored entirely. That
-            # asymmetry is deliberate: on this project's own cases ConText got
-            # 2 of 10 negations wrong that the local rules got right, and the
-            # errors were in the dangerous direction.
+            # Escalate only: medspaCy's negation verdict is ignored, and it
+            # can never move a symptom back to `present`.
             if s in (FAMILY, HISTORICAL, UNCERTAIN) and status.get(i) == PRESENT:
                 status[i] = s
         return status
-
-    def diagnose(self, original):
-        """
-        Print what ConText says about every entity it finds in `original`.
-        Use this when a case looks wrong - it shows the engine's raw verdict
-        rather than the combined one.
-        """
-        if self._nlp is None:
-            print(f"medspaCy not loaded: {self.unavailable_reason}")
-            return
-        doc = self._context(self._nlp(original))
-        print(f"  text      : {original}")
-        try:
-            print(f"  sentences : {[s.text for s in doc.sents]}")
-        except Exception:
-            print("  sentences : (no sentence boundaries - no parser/sentencizer)")
-        mods = None
-        for getter in (lambda: doc._.context_graph.modifiers,
-                       lambda: doc.spans.get("context_modifiers"),
-                       lambda: [e._.modifiers for e in doc.ents]):
-            try:
-                mods = getter()
-                if mods:
-                    break
-            except Exception:
-                continue
-        if not mods:
-            print("  modifiers : none found")
-            print("              (if the sentence clearly has one, its trigger "
-                  "wording is not in the rule set)")
-            return
-        flat = []
-        for m in mods:
-            if isinstance(m, (list, tuple)):
-                flat.extend(m)
-            else:
-                flat.append(m)
-        for m in flat:
-            cat = getattr(m, "category", "?")
-            txt = None
-            # medspaCy versions expose the trigger span under different names.
-            for attr in ("span", "modifier_span", "_span"):
-                sp = getattr(m, attr, None)
-                if sp is not None and hasattr(sp, "text"):
-                    txt = sp.text
-                    break
-            if txt is None:
-                start = getattr(m, "start", None)
-                end = getattr(m, "end", None)
-                if start is not None and end is not None:
-                    txt = doc[start:end].text
-            print(f"  modifier  : {cat:<22} '{txt or m}'")
 
     def _assess_medspacy(self, text, spans):
         from spacy.util import filter_spans
@@ -284,35 +181,3 @@ class ContextAssessor:
     def _assess_rules(self, text, spans):
         return self.local.assess(text, spans)
 
-
-if __name__ == "__main__":
-    from normalize import normalize
-
-    a = ContextAssessor()
-    print(f"engine: {a.engine}")
-    if a.engine == "rules" and a.unavailable_reason:
-        print(f"  medspaCy not used -> {a.unavailable_reason}")
-        print("  install:  pip3 install medspacy")
-        print("            python3 -m spacy download en_core_web_sm")
-    print()
-
-    cases = [
-        ("no fever, my head hurts", ["fever", "head hurts"]),
-        ("my mother has asthma and I have a cough", ["asthma", "cough"]),
-        ("I had a fever last week, now just tired", ["fever", "tired"]),
-        ("I was worried it was a fever but it is just a sore throat",
-         ["fever", "sore throat"]),
-    ]
-    for raw, targets in cases:
-        t = normalize(raw)
-        spans = []
-        for w in targets:
-            w = normalize(w)
-            i = t.find(w)
-            if i >= 0:
-                spans.append((i, i + len(w)))
-        res = a.assess(t, spans)
-        print(f'"{raw}"')
-        for i, (s, e) in enumerate(spans):
-            print(f"    {t[s:e]:<16} -> {res[i]}")
-        print()

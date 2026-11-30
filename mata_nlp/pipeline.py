@@ -1,27 +1,23 @@
 """
-The whole NLP component in one call, so the app has one thing to import.
+The whole NLP component behind one class, so the server has one thing to
+import.
 
-    from pipeline import Pipeline
-    p = Pipeline()                      # loads everything once
+    from mata_nlp.pipeline import Pipeline
+    p = Pipeline()                          # loads everything once
     out = p.run("my chest feels tight when i walk fast")
 
-Runs Layer 1, then Layer 2, then Layer 3, each taking and returning the same
-dict. Layer 3 is still a placeholder and passes the result through.
+run() passes one result dict through the layers in order:
 
-Layer 2 (SapBERT embeddings over what Layer 1 could not place) is written but
-OFF by default, because it needs a 440 MB model download and extraction must
-work on a fresh clone with no network:
+    Layer 1  lexicon matching and context rules   (src/layer1_lexicon.py)
+    Layer 2  embedding retrieval, OFF             (src/layer2_embed.py)
+    Layer 3  Gemini fallback for unmatched text   (src/layer3_llm.py)
 
-    p = Pipeline(use_layer2=True)
+and, once a condition model and the follow-up table are present, adds
+`next_step` (src/followup.py). The server builds it as
+Pipeline(use_followup=False, use_layer2=False, use_layer3=True).
 
-Calibrate its similarity floor first - see calibrate_layer2.py.
-
-If a classifier is supplied, the follow-up step runs too and the result says
-whether to ask or to decide:
-
-    p = Pipeline(model=my_classifier)   # anything with predict_proba
-    out = p.run(text)
-    out["next_step"]["action"]          # "ask" | "decide" | "fall_back"
+After the user answers the review-screen questions, the server calls
+for_subject() (who the assessment is for) and for_age() (the age rules).
 
 Owner: Aljoury.
 """
@@ -42,11 +38,9 @@ class Pipeline:
     @staticmethod
     def load_classifier(path=None):
         """
-        The trained disease model, or None if it has not been built yet.
-
-        Never raises: a fresh clone has no classifier.joblib until
-        `python3 src/train_classifier.py` has been run, and extraction has to
-        work without it.
+        The trained condition model bundle from data/classifier.joblib
+        (saved by data/Mata_model.ipynb), or None if it is missing or cannot
+        be loaded. Never raises, so extraction works without it.
         """
         path = Path(path or ROOT / "data/classifier.joblib")
         if not path.exists():
@@ -65,20 +59,16 @@ class Pipeline:
             bundle = self.load_classifier()
             if bundle is not None:
                 model = bundle["model"]
-                # The column ORDER the model was fitted on. Feeding it Layer 1's
-                # order without checking would silently scramble every feature
-                # if the vocabulary is ever reordered.
+                # The column order the model was trained on, so features are
+                # always passed in that order.
                 self.classifier_columns = bundle["columns"]
-        # Layer 2 is OFF by default and that is deliberate: it is a 440 MB
-        # model download, and extraction has to work on a fresh clone with no
-        # network. Turn it on explicitly once the threshold is calibrated.
-        # It is constructed WITH layer1 so that it shares the same column list
-        # and the same context assessor - there is no second copy of either.
+        # Layer 2 is off: it was measured and rejected (see layer2_embed.py).
+        # When on, it shares Layer 1's column list and context assessor.
         self.layer2 = None
         if use_layer2:
             self.layer2 = layer2_embed.Layer2(self.layer1)
-        # Layer 3 costs a network call per request and needs GEMINI_API_KEY.
-        # It builds either way and reports itself unavailable without one.
+        # Layer 3 needs GEMINI_API_KEY; without one it reports itself
+        # unavailable and the Layer 1 result is returned.
         self.layer3 = layer3_llm.Layer3(self.layer1) if use_layer3 else None
         self.model = model
         self.followup = None
@@ -87,18 +77,16 @@ class Pipeline:
                 from followup import FollowUp
                 self.followup = FollowUp()
             except Exception as exc:
-                # The table has to be built once from the dataset. Not having it
-                # is normal on a fresh clone, and must not break extraction.
+                # The follow-up table is built once from the dataset (see
+                # followup.py). Without it, extraction still works.
                 self.followup_error = f"{type(exc).__name__}: {exc}"
 
     def feature_vector(self, result):
         """
-        Three states per column, which is what the confidence gate needs:
+        The 327-column feature vector, with three states per column:
             1   asserted            (result["symptoms"])
             0   explicitly denied   (result["negated"])
             -1  unknown             everything else
-        Pass `1`s and `0`s to a model trained on complete vectors; see
-        HANDOFF.md for why unknown must NOT be folded into 0 at inference.
         """
         cols = list(self.layer1.vocab)
         state = dict.fromkeys(cols, -1)
@@ -111,6 +99,10 @@ class Pipeline:
         return cols, [state[c] for c in cols]
 
     def run(self, text, age=None, known=(), rounds_done=0, use_llm=True):
+        """
+        Extract symptoms from `text`. use_llm=False when the user has turned
+        Gemini off in the app; then nothing leaves the server.
+        """
         r = self.layer1.extract(text, age=age)
         if self.layer2 is not None:
             r = self.layer2.extend(r)
@@ -128,21 +120,17 @@ class Pipeline:
             cols, state = self.feature_vector(r)
             by_col = dict(zip(cols, state))
             order = self.classifier_columns or cols
-            # 1 for asserted, 0 for everything else. With a masked-trained
-            # model that is not an approximation: unmentioned and absent were
-            # the same thing in training. See src/train_classifier.py.
+            # 1 for asserted, 0 for everything else, matching how the model
+            # was trained (unmentioned and absent are the same there).
             x = [[1 if by_col.get(c) == 1 else 0 for c in order]]
             probs = self.model.predict_proba(x)[0]
             settled = set(known) | {s["column"] for s in r["symptoms"]} \
                 | {n["column"] for n in r["negated"]}
-            # An asserted EMERGENCY red flag stops the questioning outright.
-            # See src/followup.py and Algorithm 1 in the design document.
+            # An asserted EMERGENCY red flag stops the questioning outright
+            # (Algorithm 1 in the report).
             emergency = any(f.get("level") == "EMERGENCY"
                             for f in r.get("red_flags", []))
-            # `age` is passed through so the suggestions cannot include a
-            # symptom the patient's age rules out. Layer 1 already removes
-            # those from what it extracts; without this the follow-up could
-            # offer one back.
+            # `age` stops the suggestions offering a symptom the age rules out.
             r["next_step"] = self.followup.next_step(
                 probs, known=settled, rounds_done=rounds_done,
                 emergency=emergency, age=age)
@@ -153,24 +141,20 @@ class Pipeline:
         `result` with only the findings of the person the assessment is for,
         once the user has answered "Are you completing this assessment for
         someone else?". `who` is "self" or "other". See src/subject.py.
+        (Server: POST /assign-subject.)
         """
         return subject.for_subject(result, who, vocab=self.layer1.vocab)
 
     def for_age(self, result, age):
         """
         `result` with the age rules applied, once the app knows who the
-        assessment is for and how old they are. A symptom whose column only
-        applies within an age range that `age` falls outside of (an adult
-        with `irritable infant`, an 8-year-old with `vaginal bleeding after
-        menopause`) is moved out of `symptoms` and `confirm` into `age_set_aside`
-        and recorded in `excluded` as `age_mismatch`. It is never dropped
-        silently: the app shows `age_set_aside` so the user can say the
-        symptom applies after all.
+        assessment is for and how old they are. (Server: POST /apply-age.)
 
-        Layer 1 can apply the same rule during extraction, but only when the
-        age is known before the text is read. In the app it is not: whether
-        the assessment is for the user or for someone else is asked after
-        extraction, so the age is applied here instead.
+        A symptom whose column only applies within an age range that `age`
+        falls outside of (an adult with `irritable infant`) is moved from
+        `symptoms` / `confirm` into `age_set_aside`, and recorded in
+        `excluded` as `age_mismatch`. The app shows `age_set_aside` so the
+        user can say the symptom applies after all.
         """
         result = dict(result)
         set_aside = list(result.get("age_set_aside", []))
@@ -195,23 +179,3 @@ class Pipeline:
         result["excluded"] = excluded
         return result
 
-
-if __name__ == "__main__":
-    p = Pipeline()
-    print(f"layer 1 engines: {p.layer1.engines()}")
-    print(f"follow-up      : "
-          f"{'ready' if p.followup else getattr(p, 'followup_error', 'off')}\n")
-
-    for t in ["my chest feels tight when i walk fast, no cough",
-              "my son has a fever and wont eat",
-              "I might be getting a cough, or maybe its just constipation?"]:
-        r = p.run(t)
-        print(f"> {t}")
-        print(f"   symptoms : {[s['column'] for s in r['symptoms']]}")
-        if r["negated"]:
-            print(f"   denied   : {[n['column'] for n in r['negated']]}")
-        if r.get("confirm"):
-            print(f"   confirm  : {[c['column'] for c in r['confirm']]}")
-        if r.get("confirm_subject"):
-            print("   whose?   : written about a dependent - confirm with the user")
-        print(f"   layers   : {r['layers_run']}\n")

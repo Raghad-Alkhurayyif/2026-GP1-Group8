@@ -4,6 +4,7 @@ import '../theme/mata_theme.dart';
 import '../widgets/sos_button.dart';
 import '../widgets/stroke_background.dart';
 
+/// Shown once the assessment is saved; returns to home.
 class SymptomCompletionScreen extends StatelessWidget {
   const SymptomCompletionScreen({super.key, this.forSomeoneElse = false});
 

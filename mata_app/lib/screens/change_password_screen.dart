@@ -6,6 +6,8 @@ import '../theme/mata_theme.dart';
 import '../widgets/sos_button.dart';
 import '../widgets/stroke_background.dart';
 
+/// Changes the password after checking the current one. The new password
+/// must meet the same rules as at sign up.
 class ChangePasswordScreen extends StatefulWidget {
   const ChangePasswordScreen({super.key});
 
@@ -292,6 +294,7 @@ class _ChangePasswordScreenState extends State<ChangePasswordScreen> {
   }
 }
 
+/// The label above a field.
 class _FieldLabel extends StatelessWidget {
   const _FieldLabel({required this.text});
 
@@ -303,6 +306,7 @@ class _FieldLabel extends StatelessWidget {
   }
 }
 
+/// A password field with a show/hide button.
 class _PasswordField extends StatelessWidget {
   const _PasswordField({
     required this.controller,
@@ -342,6 +346,7 @@ class _PasswordField extends StatelessWidget {
   }
 }
 
+/// One password rule, ticked once the new password meets it.
 class _PasswordRule extends StatelessWidget {
   const _PasswordRule({required this.text, required this.isMet});
 

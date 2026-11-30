@@ -1,10 +1,17 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
+/// Account actions: sign up, sign in, password reset and change, profile
+/// update and account deletion. Sign-in is handled by Firebase
+/// Authentication; the profile (name, date of birth, email) is stored in
+/// Firestore at users/{uid}.
 class AuthService {
   final FirebaseAuth _auth = FirebaseAuth.instance;
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
 
+  /// Creates the sign-in account and the profile document. If saving the
+  /// profile fails, the new sign-in account is deleted again, so no
+  /// half-created account is left behind.
   Future<void> signUp({
     required String name,
     required DateTime dateOfBirth,
@@ -75,6 +82,8 @@ class AuthService {
     });
   }
 
+  /// Asks for the current password again (Firebase requires a recent
+  /// sign-in), then sets the new one.
   Future<void> changePassword({
     required String currentPassword,
     required String newPassword,
@@ -98,6 +107,7 @@ class AuthService {
     await user.updatePassword(newPassword);
   }
 
+  /// Deletes the user's assessments, contacts, profile and sign-in account.
   Future<void> deleteAccount({required String password}) async {
     final user = _auth.currentUser;
     final email = user?.email;

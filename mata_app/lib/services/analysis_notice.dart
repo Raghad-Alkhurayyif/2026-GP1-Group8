@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:http/http.dart' as http;
 
 /// Why an analysis could not go ahead, told to the user in plain words:
-/// what went wrong, and what to do about it.
+/// what went wrong, and what to do about it. Shown by AnalysisNoticeCard.
 class AnalysisNotice {
   const AnalysisNotice({
     required this.title,
@@ -17,6 +17,8 @@ class AnalysisNotice {
 
   /// Fewer words than this, with nothing found, reads as "too short".
   static const int _minWords = 4;
+
+  // ------------------------------------------------ the notices
 
   static const tooShort = AnalysisNotice(
     title: 'Tell us a little more',
@@ -95,6 +97,8 @@ class AnalysisNotice {
     message: 'We could not analyze your description this time.',
     suggestion: 'Please try again in a moment.',
   );
+
+  // ------------------------------------------- choosing a notice
 
   /// The notice for an extraction result, or null when there is something
   /// for the user to review.

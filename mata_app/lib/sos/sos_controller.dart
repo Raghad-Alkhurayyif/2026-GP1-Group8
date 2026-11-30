@@ -33,6 +33,9 @@ enum SosPhase {
 
   /// The system permission dialog is showing.
   requestingPermission,
+
+  /// Asking for the text message permission and checking the SIM, before
+  /// anything is sent.
   preparingSms,
 
   /// Counting down; [SosController.secondsLeft] says how long is left.
@@ -48,6 +51,7 @@ enum SosPhase {
   cancelled,
 }
 
+/// Why an activation was cancelled.
 enum SosCancelReason {
   /// The user pressed Cancel.
   user,
@@ -225,6 +229,8 @@ class SosController extends ChangeNotifier with WidgetsBindingObserver {
     await _prepareLocation(run);
   }
 
+  /// Explains location first if the app has never asked for it, otherwise
+  /// starts the countdown.
   Future<void> _prepareLocation(int run) async {
     final needsExplanation = await _location.needsExplanation();
     if (run != _run) return;
@@ -241,6 +247,8 @@ class SosController extends ChangeNotifier with WidgetsBindingObserver {
     _setPhase(SosPhase.finished);
   }
 
+  /// Prepares the text message (permission, SIM). False when it failed or
+  /// the user left the app meanwhile.
   Future<bool> _prepareSms(int run) async {
     _setPhase(SosPhase.preparingSms);
     SosResult? failure;
@@ -374,10 +382,10 @@ class SosController extends ChangeNotifier with WidgetsBindingObserver {
   /// Retry is explicit and only allowed after a known pre-dispatch failure.
   Future<void> retry() async {
     if (_phase != SosPhase.finished || _result?.retryAllowed != true) return;
-    // Explicit retry performs preparation and countdown again. Never blindly
-    // redispatch a possibly sent alert. Retain this activation's recipient.
-    // After a missing line, start over so the line is checked first and
-    // the first-use explanation is not skipped.
+    // A retry prepares and counts down again for the same contact; it never
+    // resends an alert that may already have gone. After a missing line it
+    // starts over, so the line is checked first and the first-use
+    // explanation is not skipped.
     if (_contact == null || noLineReasons.contains(_result?.reason)) {
       await activate();
       return;
@@ -389,6 +397,7 @@ class SosController extends ChangeNotifier with WidgetsBindingObserver {
     await _prepareLocation(run);
   }
 
+  /// Waits for the location fix, then hands the alert to the sender.
   Future<void> _send(int run) async {
     if (run != _run ||
         _disposed ||
@@ -483,6 +492,7 @@ abstract class SmsIntroRecord {
   Future<void> markShown();
 }
 
+/// [SmsIntroRecord] kept in the phone's shared preferences.
 class SharedPreferencesSmsIntroRecord implements SmsIntroRecord {
   const SharedPreferencesSmsIntroRecord();
 

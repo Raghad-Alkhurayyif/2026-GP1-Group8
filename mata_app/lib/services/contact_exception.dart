@@ -1,3 +1,4 @@
+/// What went wrong with an emergency contact action.
 enum ContactErrorType {
   emptyName,
   emptyPhone,
@@ -9,6 +10,7 @@ enum ContactErrorType {
   unknown,
 }
 
+/// Thrown by EmergencyContactService; [message] is shown to the user.
 class ContactException implements Exception {
   const ContactException(this.type);
 

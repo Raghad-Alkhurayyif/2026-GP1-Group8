@@ -1,25 +1,20 @@
 """
-SPELLING CORRECTION - word level, against this project's own vocabulary.
+Spelling correction, word by word, against this project's own vocabulary.
 
-A typo is a WORD-level event. An earlier version fuzzy-matched whole phrases
-and produced nonsense: "my leg is red" became `redness in ear` (3 edits from
-"my ear is red") and "crushing" became `cough` (2 edits from "coughing"). The
-user had not mistyped anything - they wrote something else.
+A typo is a word-level event, so each word is corrected on its own before
+matching (correcting whole phrases turned "my leg is red" into `redness in
+ear`). The targets are the words of the vocabulary and lexicon; a general
+English spellchecker is not used, because it would turn `melena` into
+"melon".
 
-So this corrects individual words and then lets the normal matcher run again.
-Two rules keep it honest:
+Rules:
+  * one edit for words up to 11 characters, two for longer words;
+  * a transposition ("headcahe" -> "headache") counts as one edit;
+  * a word that is already correct English is never changed;
+  * a word one edit from two vocabulary words is left alone.
 
-  * ONE edit only, for words up to 11 characters. Two edits is where unrelated
-    medical words start colliding: "crushing" is 2 edits from "coughing".
-  * Transpositions count as one edit, not two. "headcahe" -> "headache" is the
-    single most common kind of typo and plain Levenshtein scores it as 2.
-
-Why not a general spellchecker: correcting against an English dictionary turns
-`melena` into "melon" and `dysuria` into "dysentery", silently. The project's
-own vocabulary is the dictionary.
-
-Uses rapidfuzz when installed, otherwise a bounded Damerau-Levenshtein from
-the standard library.
+Uses rapidfuzz when installed, otherwise a bounded Damerau-Levenshtein
+written here.
 
 Owner: Aljoury.
 """
@@ -30,17 +25,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-# Words shorter than this are left alone - at 4 characters nearly everything
-# is one edit from something else ("ear"/"eat"/"era", "pain"/"rain"/"pail").
+# Shorter words are left alone: at 4 letters nearly everything is one edit
+# from something else ("pain" / "rain" / "pail").
 MIN_LEN = 5
 
-# NEVER correct these. The dictionary is a MEDICAL vocabulary, so any ordinary
-# English word that happens to sit one edit from a medical term gets mangled:
-# "mother" became "other" (from "not growing like other children"), which also
-# destroyed the word ConText needs to spot family history.
-#
-# Everything a context rule depends on is protected, plus the common words a
-# patient sentence is built from.
+# Never corrected: the words the context rules depend on ("mother" must not
+# become "other"), plus common words a complaint is built from. The English
+# word list below covers most other words.
 PROTECTED = {
     # family - ConText reads these
     "mother", "father", "brother", "sister", "daughter", "son", "wife",
@@ -133,17 +124,10 @@ def _distance(a, b, cutoff):
 
 def load_english(path=None):
     """
-    Every ordinary English word, used only to say "do not touch this one".
+    The English word list (about 74,000 base words from SCOWL, gzipped).
 
-    The hand-written PROTECTED list above was whack-a-mole: "mother" became
-    "other", then "stand" became "sand", then "climb" became "limb" and
-    "though" became "through" - three more in a single session of real use.
-    The medical vocabulary contains "other", "sand", "limb" and "through" as
-    incidental words inside longer phrases, so any everyday word one edit away
-    was at risk.
-
-    The rule that actually works: never correct a word that is already a real
-    English word. 74,000 base words, shipped gzipped.
+    Used only to leave correct words alone: a word that is already English
+    is never "corrected" to a nearby vocabulary word ("climb" -> "limb").
     """
     if path is None:
         path = Path(__file__).resolve().parent.parent / "data" / "english_words.txt.gz"
@@ -195,20 +179,9 @@ class SpellCorrector:
                     if sum(1 for ch in stem if ch in "aeiou") <= 1:
                         return True      # "stop" -> "stopping", correct
 
-        # SILENT-E RESTORATION, October 2026. The single biggest cause of the
-        # speller damaging correct text.
-        #
-        # `data/english_words.txt.gz` is essentially a list of BASE forms:
-        # `give` is in it, `giving` is not; `squeeze` is, `squeezed` is not.
-        # English drops the final e before -ing/-ed/-es, so stripping the
-        # suffix leaves `giv`, `squeez`, `settl`, `leav`, `sneez`, `hiv` -
-        # none of which are words, so every one of these ordinary inflections
-        # was declared a misspelling and then "corrected" to whatever lexicon
-        # word sat one edit away. That is how
-        #     "my cheeks feel like theyre GIVING off heat"
-        # became "... HIVING off heat" and reported a fabricated `skin rash`.
-        #
-        # Putting the e back fixes the whole class in four lines.
+        # Silent e. The word list holds base forms (`give`, not `giving`), and
+        # English drops the final e before -ing/-ed, so the e is put back
+        # before looking the stem up.
         for suf in ("ing", "ed", "es", "er", "est"):
             if w.endswith(suf) and len(w) - len(suf) >= 2:
                 if (w[: -len(suf)] + "e") in self.english:
@@ -245,69 +218,38 @@ class SpellCorrector:
         if ties > 1:
             return None                      # ambiguous - do not guess
 
-        # TWO GUARDS, October 2026. `is_english` is now morphology-aware, but
-        # the word list still has genuine gaps (`box`, `refuse`, `disappear`
-        # are simply absent), so a correct word can still arrive here. These
-        # two refuse the two shapes of damage that gap produces.
+        # The word list has gaps (`box`, `refuse`), so a correct word can
+        # still reach this point. Three guards refuse the corrections that
+        # would damage one.
         #
-        # GUARD 1 - an inflection is not a typo. `refuse` is missing from the
-        # list, so it reached here and was "corrected" to the lexicon word
-        # `refuses`; likewise `settled` -> `settle` and `sneezed` -> `sneeze`.
-        # Turning a word into another tense or number of ITSELF never fixes a
-        # spelling mistake, whichever direction it goes.
+        # Guard 1: an inflection is not a typo. Turning a word into another
+        # form of itself (`refuse` -> `refuses`) never fixes a spelling.
         for suf in ("s", "es", "d", "ed", "ing", "ies"):
             # A doubled final letter is a typo, not an inflection:
-            # "shortnes" -> "shortness" adds an s to a word already ending in
-            # s, which is someone missing a keystroke, whereas "refuse" ->
-            # "refuses" adds an s to a word ending in e, which is a plural.
-            # Without this the guard refused `shortnes of breth` and cost a
-            # regression sentence.
+            # "shortnes" -> "shortness" and "hurtss" -> "hurts" are allowed.
             doubling = len(suf) == 1 and w[-1:] == suf
-            # The same holds the other way round: "hurtss" -> "hurts" removes
-            # a doubled final letter, which is a typo, not an inflection.
             undoubling = len(suf) == 1 and best[-1:] == suf
             if ((best == w + suf and not doubling)
                     or (w == best + suf and not undoubling)):
                 return None
-            # ... and the same across a restored silent e, so `giving`/`give`
-            # and `bones`/`bone` are both caught. Each side applies only if an
-            # `e` was actually there to drop: `rstrip` on a word that does not
-            # end in e returns it unchanged, which made this clause a second
-            # copy of the one above without the doubling exemption, and that
-            # is what refused `shortnes` -> `shortness`.
+            # The same across a silent e (`giving` / `give`). Each side
+            # applies only when there was an e to drop.
             w_e, b_e = w.rstrip("e"), best.rstrip("e")
             if w_e != w and best == w_e + suf:
                 return None
             if b_e != best and w == b_e + suf:
                 return None
 
-        # GUARD 2 - never change the first letter. `giving` -> `hiving` is the
-        # worst correction the speller made: it invented a symptom from a word
-        # the user spelled perfectly. People mistype middles and endings; a
-        # wrong first letter is rare enough that accepting the miss is far
-        # cheaper than accepting that class of false positive. Every
-        # correction the speller gets RIGHT keeps its first letter -
-        # coughin->coughing, puffyy->puffy, frezing->freezing, shakin->shaking,
-        # throt->throat - so this costs nothing measurable.
+        # Guard 2: never change the first letter. People mistype middles and
+        # endings; changing the first letter (`giving` -> `hiving`) can
+        # invent a symptom from a correctly spelled word.
         if best[:1] != w[:1]:
             return None
 
-        # GUARD 3 - no same-length single substitutions. This closes the last
-        # gap case, `boxes` -> `bones` (`box` is absent from the word list).
-        #
-        # Every correction the speller gets right in this corpus changes the
-        # word's LENGTH, because the typos people actually make when typing
-        # about symptoms are dropped letters ("coughin", "shakin", "frezing",
-        # "throt") and doubled ones ("puffyy"). A same-length one-letter swap
-        # is a different animal: it turns one real word into another real word
-        # and so is indistinguishable from a word the dictionary is merely
-        # missing. Measured cost of refusing them across 903 regression
-        # sentences and both gold sets: nothing, ONCE TRANSPOSITIONS ARE
-        # EXEMPTED. The first version of this guard refused them too and cost
-        # two regression sentences - "i have a bad HEADCAHE" and one other,
-        # both adjacent-letter swaps, which are among the commonest real typos
-        # and are unambiguous: swapping two letters back yields a word, so
-        # there is no guessing involved. Only a true substitution is refused.
+        # Guard 3: no same-length single-letter substitution (`boxes` ->
+        # `bones`). Real typos here are dropped or doubled letters, which
+        # change the length; a substitution usually turns one real word into
+        # another. Transpositions ("headcahe") are still allowed.
         if len(best) == len(w) and best_d == 1 and not _transposed(w, best):
             return None
 
@@ -325,52 +267,3 @@ class SpellCorrector:
                 out.append(w)
         return " ".join(out), changes
 
-
-if __name__ == "__main__":
-    import csv
-    from normalize import normalize
-
-    data = Path(__file__).resolve().parent.parent / "data"
-    phrases = set()
-    with open(data / "vocabulary.csv", newline="", encoding="utf-8-sig") as f:
-        for r in csv.DictReader(f):
-            if r["keep"] == "1" and r["alive"] == "1":
-                phrases.add(normalize(r["column"]))
-    with open(data / "lexicon.csv", newline="", encoding="utf-8-sig") as f:
-        for r in csv.DictReader(f):
-            if r["status"] == "active":
-                phrases.add(normalize(r["phrase"]))
-
-    sc = SpellCorrector(phrases)
-    print(f"backend: {backend()}   ({len(sc.words)} vocabulary words, "
-          f"{len(sc.english):,} English words protected)\n")
-
-    should_fix = ["nausia", "diarhea", "headcahe", "vomitting", "feaver",
-                  "dizzyness", "throt", "constipaton", "nausious", "stomache",
-                  "swolen", "breth", "shortnes", "chils", "bloting",
-                  "painfull", "urinaton"]
-    should_leave = ["crushing", "weather", "awful", "monday", "school",
-                    "brother", "working", "morning", "nothing", "walking",
-                    # the one that caught us: "mother" is one edit from "other"
-                    "mother", "father", "sister", "daughter", "another",
-                    "better", "worse", "doctor", "water", "under", "after",
-                    "winter", "letter", "matter", "weeks", "night",
-                    # the three that real use caught after PROTECTED was added
-                    "stand", "climb", "though", "marathon", "pizza",
-                    "bathroom", "products", "relaxed", "random", "episodes"]
-
-    print("--- typos (should be corrected) ---")
-    ok = 0
-    for w in should_fix:
-        c = sc.correct(w)
-        ok += bool(c)
-        print(f"  {w:<14} -> {c or 'NOT CORRECTED'}")
-    print(f"  {ok}/{len(should_fix)} corrected")
-
-    print("\n--- ordinary words (should be LEFT ALONE) ---")
-    bad = 0
-    for w in should_leave:
-        c = sc.correct(w)
-        bad += bool(c)
-        print(f"  {w:<14} -> {c + '   <-- WRONGLY CHANGED' if c else 'left alone'}")
-    print(f"  {bad}/{len(should_leave)} wrongly changed")

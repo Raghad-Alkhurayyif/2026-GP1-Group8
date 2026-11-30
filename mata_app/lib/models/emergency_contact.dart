@@ -1,3 +1,6 @@
+/// One saved emergency contact, stored at
+/// users/{uid}/emergencyContacts/{id} in Firestore. The SOS alert goes to the
+/// contact marked [isDefault].
 class EmergencyContact {
   const EmergencyContact({
     required this.id,
@@ -11,6 +14,7 @@ class EmergencyContact {
   final String phoneNumber;
   final bool isDefault;
 
+  /// Builds a contact from a Firestore document.
   factory EmergencyContact.fromMap(
     String id,
     Map<String, dynamic> data,
@@ -21,14 +25,6 @@ class EmergencyContact {
       phoneNumber: data['phoneNumber'] as String? ?? '',
       isDefault: data['isDefault'] as bool? ?? false,
     );
-  }
-
-  Map<String, dynamic> toMap() {
-    return {
-      'name': name,
-      'phoneNumber': phoneNumber,
-      'isDefault': isDefault,
-    };
   }
 
   EmergencyContact copyWith({

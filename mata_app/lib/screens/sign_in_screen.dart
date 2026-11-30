@@ -7,6 +7,7 @@ import '../widgets/road_scene.dart';
 import 'sign_up_screen.dart';
 import 'forgot_password_screen.dart';
 
+/// Signs in with email and password.
 class SignInScreen extends StatefulWidget {
   const SignInScreen({super.key});
 

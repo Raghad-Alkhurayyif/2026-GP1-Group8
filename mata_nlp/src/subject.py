@@ -1,48 +1,34 @@
 """
-WHOSE SYMPTOM IS IT - the person each finding belongs to, and the result as
-seen for the person the assessment is actually for.
+Whose symptom is it: the person each finding belongs to, and the result
+seen from the person the assessment is for.
 
-Why this exists. When a complaint mentions somebody else, Layer 1 sets
-`confirm_subject` and the app asks "Are you completing this assessment for
-someone else?". The answer was then thrown away: every finding stayed in the
-result whoever it belonged to. So
+When a complaint mentions somebody else, the app asks "Are you completing
+this assessment for someone else?". This module makes that answer count.
 
-    "my sister has a fever but I don't, I only feel hot"   + "for me"
+  * subject_of() labels one finding: "self" (the user), "other" (the person
+    they wrote about), "both", or "unknown" when the text names someone else
+    and gives no clue for this finding. Layer 1 calls it for every match.
 
-still recorded the sister's fever as the user's, and the same text answered
-"for my sister" recorded the user's own `feeling hot` as the sister's. The
-question changed nothing.
-
-Two parts:
-
-  * `subject_of` labels one finding: "self" (the user), "other" (the person
-    they wrote about), "both", or "unknown" when the sentence names someone
-    else and gives no clue for this finding. Layer 1 calls it for every match
-    and stores the label as `subject`.
-
-  * `for_subject(result, "self" | "other")` is applied once the user has
-    answered, and returns the result with only that person's findings in it.
-    An "unknown" finding is kept in both views - leaving it in costs the user
-    one tap on the review screen, dropping it could lose a real symptom.
+  * for_subject(result, "self" | "other") runs after the user answers and
+    keeps only that person's findings. "unknown" findings are kept in both
+    views: leaving one in costs the user a tap, dropping it could lose a
+    real symptom.
 
 The label comes from the nearest person named before the finding:
 
     "my sister has a fever and I have a headache"
-       fever     <- "sister"  -> other
-       headache  <- "i"       -> self
-    "my mom has a headache, I feel nauseous and dizzy"
-       dizzy     <- "i"       -> self
+       fever     <- "sister"        -> other
+       headache  <- "i"             -> self
     "my son and i both have a cough"
-       cough     <- "my son and i" -> both
+       cough     <- "my son and i"  -> both
 
-and what is said right after it can change that: "...but I don't" (denied
-for the user), "...and I have one too" (both), "I don't have a fever but my
-son does" (the son's). Only when the text names nobody before the finding,
-or after it in the same sentence, does it fall back on the context engine's
-verdict (DEPENDENT / FAMILY scope -> other).
+and what follows can change it: "...but I don't" (denied for the user),
+"...and I have one too" (both), "I don't have a fever but my son does"
+(the son's). With nobody named, it falls back on the context engine's
+verdict (DEPENDENT / FAMILY -> other).
 
-Anything the view leaves out is returned in `set_aside`, so the app can show
-it on the review screen instead of dropping it silently.
+Whatever a view leaves out is returned in `set_aside`, so the review screen
+can show it instead of dropping it silently.
 
 Owner: Aljoury.
 """
@@ -58,8 +44,8 @@ FIRST_PERSON = {"i", "me", "my", "myself", "mine"}
 THIRD_PERSON = {"he", "she", "him", "his", "her", "hers", "they", "them",
                 "their"}
 POSSESSIVES = {"my", "our", "his", "her", "their"}
-# The relatives the context rules already know, without the "my ": "sister",
-# "little one", "granddad"... Read from the same table so the two cannot drift.
+# The relatives the context rules know, without the "my ": "sister",
+# "little one", "granddad"... Read from the same table so the two agree.
 RELATIVES = sorted({lit[3:] for lit, cat, _d in PATIENT_RULES
                     if cat in ("FAMILY", "DEPENDENT") and lit.startswith("my ")
                     and "family" not in lit}, key=len, reverse=True)
@@ -67,8 +53,8 @@ RELATIVE_RE = re.compile(
     r"\b(?:%s)\s+(?:%s)\b" % ("|".join(POSSESSIVES),
                               "|".join(map(re.escape, RELATIVES))))
 
-# Where one sentence ends. A clause break is not enough: "I feel nauseous
-# and dizzy" has no subject after the "and", and the dizziness is still mine.
+# Where one sentence ends. A clause break is not enough: in "I feel nauseous
+# and dizzy" the dizziness is still the user's.
 SENTENCE_BREAK = re.compile(r"[.;?!]")
 # Where one clause ends, for the present-tense check below.
 CLAUSE_BREAK = re.compile(
@@ -117,6 +103,7 @@ PRESENT_TENSE = {"is", "are", "has", "have", "keeps", "keep", "cannot",
 
 
 def _clause_start(norm, pos):
+    """Start of the clause that contains position `pos`."""
     start = 0
     for m in CLAUSE_BREAK.finditer(norm, 0, pos):
         start = m.end()
@@ -160,6 +147,7 @@ def clause_subject(norm, span):
 
 
 def mentions_someone_else(norm):
+    """True when the text names a relative or uses he / she / they."""
     return bool(RELATIVE_RE.search(norm)) or any(
         w in THIRD_PERSON for w in re.findall(r"[\w']+", norm))
 
@@ -207,6 +195,7 @@ def present_for_other(norm, span):
 
 
 def combine(a, b):
+    """Merge two subject labels for the same column (e.g. self + other -> both)."""
     if a is None or a == b:
         return b
     if b is None:
@@ -216,8 +205,9 @@ def combine(a, b):
     return BOTH
 
 
-# ---------------------------------------------------------------- the view
+# --------------------------------------------- the view for one person
 def _keep(entry, who):
+    """True when `entry` belongs in the view for `who`."""
     subj = entry.get("subject", UNKNOWN)
     if subj in (BOTH, UNKNOWN):
         return True
@@ -255,6 +245,7 @@ def _fill_missing(result):
 
 
 def _strip(entry, *keys):
+    """A copy of `entry` without `keys`."""
     return {k: v for k, v in entry.items() if k not in keys}
 
 

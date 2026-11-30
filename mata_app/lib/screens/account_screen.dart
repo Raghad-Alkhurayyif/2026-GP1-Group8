@@ -13,6 +13,9 @@ import '../widgets/stroke_background.dart';
 
 import '../widgets/mata_bottom_navigation_bar.dart';
 
+/// The account page: the user's details, and links to edit them, change the
+/// password, manage emergency contacts and location access for SOS, sign
+/// out, or delete the account.
 class AccountScreen extends StatelessWidget {
   const AccountScreen({super.key});
 
@@ -423,6 +426,7 @@ class AccountScreen extends StatelessWidget {
   }
 }
 
+/// A small heading above a group of rows.
 class _SectionTitle extends StatelessWidget {
   const _SectionTitle({required this.text});
 
@@ -445,6 +449,7 @@ class _SectionTitle extends StatelessWidget {
   }
 }
 
+/// One read-only detail, such as the name or date of birth.
 class _InformationRow extends StatelessWidget {
   const _InformationRow({required this.label, required this.value});
 
@@ -486,6 +491,7 @@ class _InformationRow extends StatelessWidget {
   }
 }
 
+/// A tappable row that opens another page or runs an action.
 class _ActionRow extends StatelessWidget {
   const _ActionRow({
     required this.label,

@@ -1,19 +1,22 @@
 """
-Text normalisation and negation scope for Layer 1.
+Text normalisation and negation scope (Layer 1).
 
-Deliberately conservative: it lowercases, expands contractions, collapses
-stretched spelling ("sooo" -> "so"), strips punctuation except the clause
-separators, and collapses whitespace. It does NOT stem or lemmatise, because
-stemming destroys distinctions the vocabulary depends on - "burning" and "burn"
-must stay separable from "burns", and "sharp" must not collapse into anything.
+normalize() lowercases the text, expands contractions, fixes common
+misspellings, collapses stretched letters ("sooo" -> "so") and removes
+punctuation except the clause separators , ; . which are kept as their own
+tokens. It does not stem or lemmatise, because the vocabulary depends on
+differences such as "burning" against "burn".
 
-It also works out which parts of a sentence sit inside a denial, which the
-matcher needs in order to mark a matched symptom as denied rather than present.
+scope_spans() finds which parts of a sentence sit inside a denial ("no
+fever") or a hedge ("not sure if I am dizzy"), so the matcher can mark a
+symptom as denied or uncertain instead of present.
 
 Owner: Aljoury.
 """
 
 import re
+
+# ----------------------------------------------------------- word tables
 
 CONTRACTIONS = {
     "can't": "cannot", "cant": "cannot", "won't": "will not",
@@ -25,9 +28,8 @@ CONTRACTIONS = {
     "hasn't": "has not", "hasnt": "has not", "haven't": "have not",
     "havent": "have not", "hadn't": "had not", "hadnt": "had not",
     "wont": "will not",
-    # The apostrophe forms of these were missing, so "Suddenly couldn't get the
-    # words out" kept the token "couldn't" and never reached `difficulty
-    # speaking` - a red-flag symptom lost to one missing dictionary key.
+    # "couldn't get the words out" must reach `difficulty speaking`, a red
+    # flag, so the modal forms are expanded too.
     "couldn't": "could not", "couldnt": "could not",
     "shouldn't": "should not", "shouldnt": "should not",
     "wouldn't": "would not", "wouldnt": "would not",
@@ -66,7 +68,9 @@ SPELLING = {
     "acheing": "aching", "akeing": "aching",
 }
 
-# Phrases that negate what follows.
+# ------------------------------------------------------------ negators
+
+# Phrases that deny what follows them.
 NEGATORS = [
     "no", "not", "never", "without", "denies", "denied", "free of",
     "do not have", "does not have", "did not have", "have not had",
@@ -74,34 +78,18 @@ NEGATORS = [
     "have not noticed", "did not notice", "have not thrown up",
 ]
 
-# Negators that need a pattern rather than a literal, because a belief verb
-# can sit between the denial and its target:
-#
-#   "I don't THINK I've had a fever at all"
-#   "I don't BELIEVE I have a rash"
-#
-# NegEx handles the clinical equivalent ("no evidence of"); this is the
-# patient-language form, and it is one pattern rather than six strings. Before
-# this, "I don't think I've had a fever" recorded the fever as PRESENT - the
-# exact opposite of what was said - and it appears as a template throughout the
-# 500-sentence set.
+# Denials that need a pattern because a belief verb can sit between the
+# negator and its target: "I don't THINK I've had a fever".
 REGEX_NEGATORS = [
     r"do not (?:think|believe|feel like|reckon) (?:i )?(?:have|had|have had)",
     r"have not (?:really )?(?:noticed|had|felt|seen)",
     r"(?:there|that) (?:is|has been|was) (?:really )?no",
 ]
 
-# Negators that only soften. "not exactly dizzy but close" is a person saying
-# they ARE nearly dizzy, so recording a flat denial throws the symptom away.
-# These produce UNCERTAIN, which Layer 2 can still ask about.
-# These must live HERE rather than as POSSIBLE_EXISTENCE rules, because most of
-# them contain a negator. "not sure if its weakness or im just distracted" was
-# read as a DENIAL of weakness - the bare "not" fired, and `assess` tests denial
-# before the certainty axis, so a POSSIBLE_EXISTENCE rule could never have won.
-# Listing them as hedged negators both stops the denial and marks the span
-# uncertain, which is what the person meant: they are weighing it, not ruling it
-# out. Eleven of the 23 status errors on the dev half of the gold set were this
-# one shape, in ten different wordings.
+# Negators that only soften: "not exactly dizzy but close" means nearly
+# dizzy. They mark the span UNCERTAIN, so the symptom is asked about rather
+# than denied. They are handled here, before plain negators, because most of
+# them contain "not" and would otherwise be read as a flat denial.
 HEDGED_NEGATORS = ["not exactly", "not really", "not sure if i have",
                    "i would not say",
                    "not sure if", "cannot tell if", "cannot tell whether",
@@ -109,43 +97,28 @@ HEDGED_NEGATORS = ["not exactly", "not really", "not sure if i have",
                    "idk whether", "no idea if", "cannot work out if",
                    "hard to tell if", "cannot decide if"]
 
-# A denial stops dead at these - they introduce what the person DOES have.
+# A denial stops at these: they introduce what the person DOES have.
 HARD_STOPS = [
     "but", "however", "although", "though", "except", "apart from",
     "and i do have", "yet", "just", "only", "instead", "rather",
     "mainly", "mostly",
 ]
 
-# A new subject usually starts a new complaint: "no fever and my head hurts".
-# But only when a verb follows it - "no swelling of my lips or trouble
-# breathing" has "my" in the middle of one noun phrase, and stopping there lost
-# the denial of `difficulty breathing`.
+# A new subject usually starts a new complaint ("no fever and MY head
+# hurts"), but only when a verb follows it. In "no swelling of my lips or
+# trouble breathing" the "my" is inside one noun phrase and both are denied.
 SUBJECT_STOPS = [" my ", " i ", " he ", " she ", " it ", " we ", " they "]
 
-# A bare "not" after a modal negates an ABILITY, not a symptom:
-#   "couldn't get the words out"   <- the person HAS difficulty speaking
-#   "haven't vomited"              <- the person does NOT have vomiting
-# Without this guard the first was read as a denial and a red-flag symptom was
-# thrown away. Found by sentence 21 of Aljoury's 200.
+# "not" after a modal denies an ability, not a symptom:
+#   "couldn't get the words out"  -> HAS difficulty speaking
+#   "haven't vomited"             -> does NOT have vomiting
 MODALS = {"could", "would", "will", "shall", "should", "must", "can",
           "might", "may", "cannot"}
 
-# A negator followed by one of these is denying that something HELPED, not
-# denying the symptom. Found by reading what the LLM layer added on real
-# forum text:
-#
-#   "severe osteoarthritis in the knees ... but it doesn't seem to relieve
-#    that pain at all"      ->  `knee pain` was being marked NEGATED
-#
-# The person plainly has the pain; the "doesn't" belongs to the medication.
-# That error is worse than a miss, because a denial is recorded as an
-# explicit 0 in the feature vector rather than as unknown - so it actively
-# tells the classifier something false.
-#
-# The same shape covers "nothing touches it", "hasn't helped the headache"
-# and "didn't do anything for my back". Note that suppressing the negation
-# here is right even in the awkward readings: in "I haven't worked since the
-# pain started", today's rules negate `pain`, which is also wrong.
+# A negator followed by one of these denies that a treatment helped, not the
+# symptom: "it doesn't seem to relieve that pain" still has the pain. A false
+# denial is worse than a miss, because it becomes an explicit 0 in the
+# feature vector.
 EFFICACY_AFTER = re.compile(
     r"^\W*(?:seem(?:s|ed)?\s+to\s+|appear(?:s|ed)?\s+to\s+|really\s+)?"
     r"(?:relieve|reliev\w+|help|help\w+|ease|eas\w+|touch|touch\w+|"
@@ -154,8 +127,8 @@ EFFICACY_AFTER = re.compile(
     r"do\s+anything|do\s+a\s+thing|make\s+any\s+difference)\b",
     re.I)
 
-# Words that mark a clause as a NEW statement rather than one more item in a
-# denied list. See `_is_new_assertion`.
+# Words that mark a clause as a new statement rather than one more item in a
+# denied list. See _is_new_assertion().
 NEW_SUBJECTS = {"my", "i", "he", "she", "it", "we", "they", "the", "this",
                 "that", "there", "his", "her", "their", "mom", "mother",
                 "dad", "father", "sister", "brother", "son", "daughter"}
@@ -164,14 +137,10 @@ CLAUSE_VERBS = {"is", "are", "was", "were", "have", "has", "had", "do",
                 "hurt", "keeps", "keep", "started", "get", "gets", "got",
                 "been", "being", "will", "would", "can", "cannot", "could"}
 
-# A retraction takes back what was just said: "I thought I had nausea after
-# meals, but actually I don't". It sits AFTER the symptom, so its scope runs
+# A retraction takes back what was just said and sits AFTER the symptom:
+# "I thought I had nausea after meals, but actually I don't." Its scope runs
 # backwards to the start of the sentence.
 RETRACTIONS = [
-    # "I was worried about vomiting, but that hasn't happened." The denial
-    # comes last and reaches back over the thing it takes back. Same mechanism
-    # as the "but actually I don't" forms below, different wording, and a
-    # template throughout the 500.
     "that has not happened", "that did not happen", "it never happened",
     "that has not been happening", "but that has not happened",
     "but that did not happen",
@@ -182,17 +151,15 @@ RETRACTIONS = [
     "but that was wrong",
 ]
 
-# Commas, semicolons and full stops are KEPT, as separate tokens. They mark
-# where one clause ends and the next begins. An earlier version stripped them
-# before negation ran, so "no fever, my head hurts" marked the headache as
-# denied - the person has a headache and the system recorded the opposite.
+# Words, plus , ; . as separate tokens. The separators are kept because they
+# mark clause ends: "no fever, my head hurts" must not deny the headache.
 _TOKEN = re.compile(r"[\w'-]+|[,;.]")
 
-# Three or more of the same letter is emphasis, not spelling: "peeing sooo
-# much" never reached `frequent urination` because "sooo" is not a word and the
-# speller refuses to touch anything that long a distance away.
+# Three or more of the same letter is emphasis, not spelling ("sooo").
 _STRETCH = re.compile(r"(.)\1{2,}")
 
+
+# -------------------------------------------------------- normalisation
 
 def destretch(word: str) -> str:
     """'sooo' -> 'so', 'ahhhh' -> 'ah', 'paiiin' -> 'pain'."""
@@ -201,25 +168,19 @@ def destretch(word: str) -> str:
 
 def normalize(text: str) -> str:
     """
-    Lowercase, expand contractions, fix misspellings, collapse stretched
-    letters, strip punctuation except the clause separators , ; . which become
-    their own space-separated tokens.
+    The normalised form of `text` (see the module docstring).
 
-    Applied to the user's text AND to every lexicon phrase and column name, so
-    both sides always agree.
+    Applied to the user's text and to every lexicon phrase and column name,
+    so both sides of a match are always written the same way.
     """
     return normalize_with_map(text)[0]
 
 
 def normalize_with_map(text: str):
     """
-    Return (normalised_text, index_map) where index_map[i] is the position in
-    the ORIGINAL text that normalised character i came from.
-
-    Why this exists: medspaCy's ConText reads real sentences - capitalisation,
-    punctuation, clause structure. Normalised text has none of that, so the map
-    lets matching happen on normalised text while context is judged on the
-    original.
+    Return (normalised_text, index_map), where index_map[i] is the position
+    in the ORIGINAL text that normalised character i came from. The map lets
+    a match found in normalised text be traced back to the user's words.
     """
     if not text:
         return "", []
@@ -250,9 +211,8 @@ def to_original_span(idx_map, start, end, original):
     """
     Translate a span in normalised coordinates back into the original text.
 
-    The map points at the START of each source token, so the end is extended to
-    cover the whole of the last word - otherwise a span would stop mid-word and
-    spaCy would not align it to a token.
+    The map points at the start of each source token, so the end is extended
+    to the end of the last word instead of stopping mid-word.
     """
     if not idx_map or not original:
         return 0, 0
@@ -264,14 +224,15 @@ def to_original_span(idx_map, start, end, original):
     return s, max(e, s + 1)
 
 
-# --------------------------------------------------------------- denial scope
-WORD_CAP = 12          # a backstop, not the main mechanism
+# --------------------------------------------------------- denial scope
+
+WORD_CAP = 12          # longest a denial may reach, as a backstop
 
 
 def _clauses(text, start):
     """
-    Split text[start:] into (clause_text, abs_start, abs_end, separator) at the
-    , ; . tokens, which normalisation left standing as their own tokens.
+    Split text[start:] into (clause_text, abs_start, abs_end, separator) at
+    the , ; . tokens that normalisation kept.
     """
     out = []
     buf_start = start
@@ -288,15 +249,13 @@ def _clauses(text, start):
 
 def _is_new_assertion(clause: str) -> bool:
     """
-    After a comma, is this a new statement or one more item in a denied list?
+    After a comma, is this a new statement or one more item in a list?
 
     "not dizziness, nausea, or sensitivity to light"  -> list, keep denying
     "no fever, my head hurts"                         -> new statement, stop
 
-    The test is whether the clause brings its own subject or verb. A bare noun
-    phrase is a list item; anything with "my", "i" or a verb in it is someone
-    making a fresh claim. Both of the cases above were real bugs, in opposite
-    directions, and this is what reconciles them.
+    A clause with its own subject or verb is a new statement; a bare noun
+    phrase is a list item.
     """
     toks = clause.split()
     if not toks:
@@ -314,7 +273,7 @@ def _starts_new_clause(after_subject: str) -> bool:
     """
     A subject word begins a new clause only if a verb follows it closely.
 
-    "my head HURTS"              -> yes, a fresh claim
+    "my head HURTS"                -> yes, a new claim
     "my lips or trouble breathing" -> no, still the same noun phrase
     """
     return any(t in CLAUSE_VERBS for t in after_subject.split()[:4])
@@ -324,13 +283,9 @@ def _scope_end(text: str, start: int, subject_stops: bool = True) -> int:
     """
     Where the denial that begins at `start` stops.
 
-    `subject_stops=False` for a HEDGE. A new subject ends a denial - "no fever
-    and my head hurts" denies only the fever - but a hedge is followed by its
-    own subject, and stopping there left it with nothing in scope at all: "not
-    sure if I AM actually dizzy" broke at " i " and the dizziness stayed
-    asserted. Four of the gold set's uncertain errors were this, and the words
-    that triggered it were "i" and "my" - the two most likely words to follow
-    "not sure if".
+    subject_stops=False is used for hedges. A hedge is normally followed by
+    its own subject ("not sure if I am dizzy"), so stopping at that subject
+    would leave nothing in scope.
     """
     rest = text[start:]
 
@@ -353,12 +308,7 @@ def _scope_end(text: str, start: int, subject_stops: bool = True) -> int:
     hard_end = start + end_rel
 
     # Walk clause by clause, continuing through a comma-separated list.
-    #
-    # `reach` starts at the FIRST clause end, not at hard_end. Starting it at
-    # hard_end meant the `max()` below could never shrink it, so a denial ran
-    # straight past the full stop that was supposed to end it: "there's been no
-    # a fever. Yesterday was better, then it came back" denied everything after
-    # the fever too. Found on the 500.
+    # `reach` grows from `start`, so a full stop always ends the denial.
     reach = start
     for clause, c_start, c_end, sep in _clauses(text, start):
         if c_start >= hard_end:
@@ -366,16 +316,12 @@ def _scope_end(text: str, start: int, subject_stops: bool = True) -> int:
         if c_start > start and _is_new_assertion(clause):
             break
         reach = min(max(reach, c_end), hard_end)
-        # A semicolon or a full stop separates independent clauses, so a denial
-        # can never carry across one. "bruises appearing WITHOUT a clear
-        # reason; bleeding gums when brushing" denied the bleeding gums -
-        # `without` was modifying the manner, not denying a symptom, and the
-        # scope should not have left the clause in the first place.
+        # A denial never carries across a semicolon or a full stop.
         if sep in (".", ";"):
             break
     reach = max(reach, start)
 
-    # Backstop, so a sentence with no punctuation at all cannot run away.
+    # Backstop, so a sentence with no punctuation cannot run away.
     words = text[start:reach].split()
     if len(words) > WORD_CAP:
         capped = " ".join(words[:WORD_CAP])
@@ -385,17 +331,13 @@ def _scope_end(text: str, start: int, subject_stops: bool = True) -> int:
 
 def _retraction_spans(text):
     """
-    "I thought I had nausea after meals, but actually I don't" - the denial
-    comes last and reaches backwards over the claim it takes back.
+    Spans denied by a retraction ("..., but actually I don't.").
 
-    Scope runs back to the previous full stop or semicolon, NOT the previous
-    comma, because the comma is what separates the retraction from the claim.
-
-    A retraction only counts when NOTHING follows it. "but I don't have a
-    fever" names what is denied and is an ordinary forward negation; "but
-    actually I don't." denies the sentence behind it. Treating both as
-    retractions denied a red flag - "a tiny bit of blood when I coughed this
-    morning, but I don't have a fever" threw away the hemoptysis.
+    The scope runs back to the previous full stop or semicolon, not the
+    previous comma, because the comma is what separates the retraction from
+    the claim. A retraction only counts when nothing follows it: "but I
+    don't have a fever" names what is denied and is an ordinary forward
+    negation.
     """
     spans = []
     for pat in RETRACTIONS:
@@ -413,7 +355,7 @@ def scope_spans(text: str):
     """
     Return [(start, end, kind)] where kind is "negated" or "uncertain".
 
-    Separated from negation_spans so a hedge ("not exactly dizzy") can soften a
+    Hedges produce "uncertain" so that "not exactly dizzy" softens the
     symptom instead of deleting it.
     """
     out, triggers = [], []
@@ -432,8 +374,7 @@ def scope_spans(text: str):
 
     for neg in NEGATORS:
         for m in re.finditer(rf"\b{re.escape(neg)}\b", text):
-            # "not exactly" is already handled above as a hedge; the bare "not"
-            # inside it must not also produce a flat denial.
+            # The "not" inside a hedge such as "not exactly" was handled above.
             if any(ts <= m.start() < te for ts, te in triggers):
                 continue
             before = text[:m.start()].split()
@@ -449,6 +390,7 @@ def scope_spans(text: str):
 
 
 def merge(spans):
+    """Merge overlapping (start, end) spans into one sorted list."""
     if not spans:
         return []
     spans = sorted(spans)
@@ -459,28 +401,3 @@ def merge(spans):
         else:
             out.append([s, e])
     return [tuple(x) for x in out]
-
-
-if __name__ == "__main__":
-    tests = [
-        "I've had a really bad headache and I can't sleep",
-        "my stomach hurts but no fever",
-        "I don't have chest pain, just a cough",
-        "no cough, no fever, but my throat is killing me",
-        "no fever, my head hurts",
-        # the two that Aljoury's 200 sentences caught
-        "I have a headache but NOT dizziness, nausea, or sensitivity to light.",
-        "I thought I had nausea after meals, but actually I don't.",
-        "I have a rash on my hands; no swelling of my lips or trouble breathing.",
-        "Suddenly couldn't get the words out right",
-        "been peeing sooo much lately",
-        "not exactly dizzy but close",
-    ]
-    for t in tests:
-        n = normalize(t)
-        print(f"\nin  : {t}")
-        print(f"norm: {n}")
-        for s, e, kind in sorted(scope_spans(n)):
-            txt = n[s:e].strip()
-            if txt:
-                print(f"  {kind:<10} -> '{txt}'")

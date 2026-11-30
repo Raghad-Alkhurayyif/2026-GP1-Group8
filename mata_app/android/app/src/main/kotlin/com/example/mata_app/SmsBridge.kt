@@ -20,7 +20,18 @@ import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 import java.util.UUID
 
-/** Shared dispatch and duplicate protection for SOS and the debug experiment. */
+/**
+ * Sends the SOS text message for the app ("mata/sms" channel, used by
+ * lib/sos/android_sms_sender.dart).
+ *
+ * Methods: checkLine (is there a SIM that can text, no permission needed),
+ * requestPermission (SEND_SMS), prepare (pick the default SMS SIM) and send.
+ * Each attempt id is saved before sending, so an attempt is never sent
+ * twice, even if the app is restarted.
+ *
+ * The "mata/sms_poc" channel is the earlier proof of concept; it only
+ * answers in debug builds.
+ */
 class SmsBridge(private val activity: Activity, messenger: BinaryMessenger) {
     private val channel = MethodChannel(messenger, "mata/sms_poc")
     private val productionChannel = MethodChannel(messenger, "mata/sms")
@@ -78,6 +89,7 @@ class SmsBridge(private val activity: Activity, messenger: BinaryMessenger) {
         }
     }
 
+    /** Null when an SMS can be sent on [subscription], otherwise the reason. */
     private fun readiness(subscription: Int): String? {
         if (!activity.packageManager.hasSystemFeature(PackageManager.FEATURE_TELEPHONY)) return "unsupported_device"
         if (!granted()) return "permission_denied"
@@ -102,6 +114,7 @@ class SmsBridge(private val activity: Activity, messenger: BinaryMessenger) {
         permissionResult = null
     }
 
+    /** Sends [message] to [recipient], split into parts if long; answers [result] when every part reported. */
     @Suppress("DEPRECATION")
     private fun send(id: String?, recipient: String?, message: String?, selectedSubscription: Int?, result: MethodChannel.Result) {
         if (id == null || !Regex("^[A-Za-z0-9-]{1,80}$").matches(id) ||
@@ -174,6 +187,7 @@ class SmsBridge(private val activity: Activity, messenger: BinaryMessenger) {
         }
     }
 
+    /** Saves the final status for this attempt id and answers the app. */
     private fun finish(status: String) {
         activeId?.let {
             diagnostic(it, segmentCount, aggregate = when (status) {

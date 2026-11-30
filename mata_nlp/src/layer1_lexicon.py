@@ -1,36 +1,28 @@
 """
-LAYER 1 - lexicon, compositional and loose matching.
+Layer 1: lexicon, compositional and loose matching.
 
-Spelling is corrected FIRST, word by word, so a corrected word can take part in
-any of the passes below (fuzzy_match.py; correcting afterwards only ever
-recovered single words). Then four ways a column is reached, in this order:
+Steps, in order:
 
-  1. exact     the user typed the column name itself          score 1.00
-  2. synonym   a phrase from lexicon.csv                      score 0.95
-  3. composed  a body site + a sensation from compositional.csv, assembled
-               into a column name                             score 0.85
-  4. loose     every content word of a phrase present, in any order, inside
-               one clause (loose_match.py)                    score 0.78
+  0. spelling   each word is corrected first (fuzzy_match.py), so a
+                corrected word can take part in every pass below
+  1. exact      the user typed the column name itself          score 1.00
+  2. synonym    a phrase from lexicon.csv                      score 0.95
+  3. composed   a body site + a sensation from compositional.csv,
+                assembled into a column name ("knee" + "swollen")  0.85
+  4. loose      every content word of a phrase present, in any order,
+                inside one clause (loose_match.py)             score 0.78
 
-There is no "fuzzy pass". An early version fuzzy-matched whole phrases and
-turned "my leg is red" into `redness in ear`; spelling correction is now a
-word-level step before matching, and the fourth pass handles word ORDER, not
-typos.
+Longer phrases are matched first, so "lower abdominal pain" beats
+"abdominal pain", and matched text is consumed so it never produces two
+symptoms.
 
-Every match is then assessed in context by the local rules in
-local_context.py, across all four ConText axes - denied, somebody else's, in
-the past, or only a maybe - plus `dependent` for a complaint written about a
-child, and `age_mismatch` where an age rules the column out. medspaCy, where
-it is installed, may only ESCALATE a verdict and never clear one. Only a
-symptom that is asserted, about the patient and current becomes a 1 in the
-feature vector.
+Every match is then judged in context (context_assess.py): denied,
+somebody else's, past, uncertain, about a dependent, or impossible at the
+patient's age. Only a symptom that is asserted, about the user and current
+goes into `symptoms`. Wording that names a region but not the exact symptom
+("my tummy hurts") becomes a `clarify` question instead of a guess.
 
-Longest phrases are matched first, so "lower abdominal pain" wins over
-"abdominal pain", and a matched span is consumed so one piece of text never
-produces two symptoms.
-
-Output follows the agreed /extract contract. Layers 2 and 3 receive whatever
-text this layer did not consume, in `unmatched`.
+Text no pass could place is returned in `unmatched` for Layer 3.
 
     from layer1_lexicon import Layer1
     Layer1().extract("my tummy is killing me but no fever")
@@ -45,14 +37,10 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-# Every import below is after the sys.path line above, which is what makes
-# `python3 src/layer1_lexicon.py` work from any directory. E402 is expected.
+# The imports below come after the sys.path line above so the sibling
+# modules are found from any working directory.
 from normalize import normalize, normalize_with_map
 from context_assess import ContextAssessor
-# The status constants are imported from local_context, which DEFINES them,
-# rather than through context_assess, which only passed them along. The
-# indirection made them look like an unused import in context_assess and hid
-# which module actually owns them.
 from normalize import scope_spans
 from local_context import (PRESENT, NEGATED, FAMILY, HISTORICAL,
                            UNCERTAIN, DEPENDENT)
@@ -74,14 +62,18 @@ SCORE_COMPOSED = 0.85
 # "<site> <sensation>", but the qualifier sensations sit before the site.
 QUALIFIER_SENSATIONS = {"sharp", "burning"}
 
+# ------------------------------------------- ambiguous single-word phrases
+#
+# A few lexicon phrases are everyday words whose usual meaning is not medical:
+# "my ring barely FITS" is not a seizure, and "wind" and "gas" are usually
+# weather and fuel. Such a phrase only counts when the word right before it
+# marks a complaint: a having-verb ("i keep having fits"), a quantity word
+# ("bad wind"), or, for fit/fits only, a determiner ("a fit"). See _licensed().
 
 HAVING = {"have", "having", "had", "has", "get", "getting", "gets", "got",
           "suffer", "suffers", "suffered", "suffering", "experience",
           "experiences", "experienced"}
-# NOT "keep"/"keeps"/"kept". They look like having-verbs but the only
-# sentence in which one sits DIRECTLY before these words is "i try to keep
-# fit", which is exercise. "i keep having fits" is already licensed by
-# "having", so nothing is lost by leaving them out.
+# "keep" is not a having-verb here: "i try to keep fit" is exercise.
 QUANTITY = {"bad", "awful", "terrible", "painful", "trapped", "excess",
             "excessive", "lots", "loads", "constant", "frequent", "more"}
 DETERMINER = {"a", "an", "the", "my", "his", "her", "their", "these",
@@ -90,37 +82,27 @@ DETERMINER = {"a", "an", "the", "my", "his", "her", "their", "these",
 LICENSED = {
     "fit": HAVING | QUANTITY | DETERMINER,
     "fits": HAVING | QUANTITY | DETERMINER,
-    # No determiners for these two: "the wind" and "the gas" are the
-    # non-medical senses, so a determiner must not license them.
+    # No determiners: "the wind" and "the gas" are the non-medical senses.
     "wind": HAVING | QUANTITY,
     "gas": HAVING | QUANTITY,
 }
 
 
 class Layer1:
-    # use_medspacy defaults to False: see the note on ContextAssessor.
-    # The shipped behaviour must not change because an optional package
-    # happens to be installed on one machine and not another.
+    # use_medspacy stays False in the app; see context_assess.py.
     def __init__(self, data_dir="data", use_fuzzy=True, use_medspacy=False):
         d = Path(data_dir)
         self.data_dir = d
-        # Display labels are loaded on first use, not here: they are needed
-        # only to show a finding to a person, and a component that cannot
-        # extract because a label file is missing would be the wrong trade.
+        # Display labels are loaded on first use (see display_label()).
         self._labels = None
         self.vocab = self._load_vocab(d / "vocabulary.csv")
         self.phrases = self._load_lexicon(d / "lexicon.csv")
         self.sites, self.sensations = self._load_compositional(d / "compositional.csv")
 
-        # Every live column name is itself an exact phrase, and an exact name
-        # ALWAYS beats a synonym. Without this, a synonym that happens to be
-        # another column's name steals it: "rectal bleeding" was authored as a
-        # synonym for `blood in stool`, but `rectal bleeding` is its own column,
-        # so the real column became unreachable. Found by the floor-recall test.
-        # Column names go through the SAME normalisation as the user's text.
-        # Without this, a column containing a comma - "skin dryness, peeling,
-        # scaliness, or roughness" - could never match, because the two sides
-        # punctuated differently.
+        # Every live column name is also an exact phrase, and it always beats
+        # a synonym with the same wording ("rectal bleeding" is its own
+        # column, not a synonym for `blood in stool`). Column names are
+        # normalised like the user's text, so names with commas still match.
         self.shadowed = []
         for col in self.vocab:
             key = normalize(col)
@@ -134,21 +116,19 @@ class Layer1:
         self._site_ordered = sorted(self.sites, key=len, reverse=True)
         self._sens_ordered = sorted(self.sensations, key=len, reverse=True)
 
-        # Some families have NO bare column: there is no `abdominal pain` and no
-        # `chest pain`, only qualified members. Without this map "my tummy is
-        # killing me" and "chest pain" match nothing at all - and for chest that
-        # is a safety failure. Derived from the data, not hard-coded.
+        # Some families have no plain column: there is no `abdominal pain` or
+        # `chest pain`, only qualified members. This map lets "chest pain"
+        # reach the chest-pain family question. Derived from the vocabulary.
         self.family_roots = self._derive_family_roots()
 
-        # Context assessment and fuzzy matching both degrade gracefully: if the
-        # library is missing they fall back to a standard-library version, so
-        # the project still runs on a machine with nothing installed.
+        # Both fall back to standard-library code if an optional library is
+        # missing.
         self.context = ContextAssessor(prefer_medspacy=use_medspacy)
         self.speller = SpellCorrector(self.phrases) if use_fuzzy else None
         self.loose = LooseMatcher(self.phrases)
 
     def engines(self):
-        """What is actually running - worth printing in any results table."""
+        """Which engines are running (context rules, spelling backend, ...)."""
         return {
             "context": self.context.engine,
             "context_note": self.context.unavailable_reason,
@@ -174,10 +154,8 @@ class Layer1:
                 "clarify": r["clarify"],
                 "question": r["clarify_question"],
                 "rows": int(r["positive_rows"] or 0),
-                # One canonical escalation list, in the vocabulary every
-                # component already reads. Before this there were three lists
-                # that could disagree without anyone noticing - see
-                # src/add_red_flags.py.
+                # Red flags live in the vocabulary, the one list every
+                # component reads.
                 "red_flag": r.get("red_flag", ""),
                 "red_flag_reason": r.get("red_flag_reason", ""),
                 "age_min": int(r["age_min"]) if r.get("age_min") else None,
@@ -232,10 +210,8 @@ class Layer1:
         """
         The words to show a person for this column, or the column itself.
 
-        Loaded lazily and never fatal: a missing or unreadable
-        display_labels.csv degrades to the column name rather than stopping
-        the component, because a label is a presentation detail and the
-        extraction must not depend on it.
+        A missing or unreadable display_labels.csv falls back to the column
+        name, so extraction never depends on the label file.
         """
         if self._labels is None:
             try:
@@ -276,9 +252,7 @@ class Layer1:
         The words that make this member different from its siblings.
 
         `knee pain` in lower-limb-pain -> {"knee"}: every member ends in
-        "pain", so "pain" says nothing about which one. Glue words are dropped
-        too, or `foot or toe pain` would count "or" as distinguishing and fire
-        on almost any sentence.
+        "pain", so "pain" says nothing. Glue words ("or") are dropped too.
         """
         members = self._members(family)
         if not members:
@@ -304,15 +278,10 @@ class Layer1:
         """
         The words around a match that could say which family member it is.
 
-        The matched span alone is too narrow. `pain in my upper belly` matches
-        as one phrase and resolves to `upper abdominal pain`, but `upper right
-        belly pain` matches only the `belly pain` part - the word that answers
-        the question sits just outside the span, and the question was asked
-        anyway. Same symptom, different word order, different answer.
-
-        So the window is the clause the match sits in, not the match. It stops
-        at the nearest clause break on each side, which keeps a qualifier
-        belonging to a different complaint from leaking in.
+        The clause the match sits in, not just the match: in `upper right
+        belly pain` only "belly pain" matches, and "upper" sits just outside
+        it. The window stops at the nearest clause break on each side, so a
+        word from another complaint does not leak in.
         """
         start, end = span
         left = text[:start]
@@ -326,21 +295,16 @@ class Layer1:
         """
         Members the text has already picked out.
 
-        The ambiguity families exist because their members point to measurably
-        different diseases, so asking is right when the part is unknown. It is
-        not right when the person has just told us: "my knee is really sore"
-        was being met with "which part - hip, knee, ankle, foot, or the leg
-        generally?". Never ask a question the text has answered.
+        "my knee is really sore" names the knee, so the app must not ask
+        "which part: hip, knee, ankle, foot, or the leg generally?".
 
-        A family marked `always` is never resolved this way. That is the
-        chest-pain case, where burning is 61.5% heart attack against 1.8% for
-        sharp: it was decided that the app asks even when the person has said
-        which, because the cost of reading it wrong is a missed heart attack.
+        Only members marked `ask` can be picked this way. A family marked
+        `always` (chest pain: burning is 61.5% heart attack against 1.8% for
+        sharp) is asked about even when the person said which.
 
-        The family's GENERIC member is resolved only by one of the part names
-        in FAMILY_SYNONYMS, never by its own word. "my leg hurts" really is
-        the vague case the question was written for, so `leg` keeps asking;
-        `calf` does not, because the calf is a part and the person named it.
+        The generic member (`leg pain`) is picked only by a part name from
+        FAMILY_SYNONYMS ("calf"), never by its own word: "my leg hurts" is
+        the vague case the question is for.
         """
         generic = FAMILY_GENERIC.get(family)
         picked = set()
@@ -359,77 +323,50 @@ class Layer1:
 
     def _denied_members(self, family, denied_text):
         """
-        Members the person has already ruled out, so the question can stop
-        offering them. "my leg hurts, not my knee" should not come back asking
-        whether it is the knee.
+        Members the person has already ruled out, so the question does not
+        offer them: "my leg hurts, not my knee" is not asked about the knee.
         """
         if not denied_text:
             return set()
         return {m for m in self._members(family)
                 if self._says(self._distinguishing(m, family), denied_text)}
 
-    # AMBIGUOUS SINGLE WORDS, October 2026.
-    #
-    # Five lexicon phrases out of 1,712 are single everyday words whose
-    # commonest English sense is not medical at all. Found by scanning the
-    # lexicon for one-word entries that are ordinary non-clinical vocabulary,
-    # then confirmed against the gold sets:
-    #
-    #     "ring finger looks puffy and my ring barely FITS"  ->  SEIZURES
-    #
-    # That is a real Gold Set 2 sentence. `fits` is a verb about jewellery and
-    # the component recorded a seizure. `wind` and `gas` fail the same way on
-    # weather and fuel.
-    #
-    # Deleting the phrases would lose "i keep having fits" and "i have bad
-    # wind", which are exactly how people report those two things. So instead
-    # each one must appear in a frame that marks it as a complaint: directly
-    # after a having-verb, a quantity adjective, or (for `fit`/`fits` only) a
-    # determiner, since "a fit" and "my fits" are noun uses while "the dress
-    # fits" is not.
-    #
-    # This is a POSITIVE requirement, not a blocklist of non-medical contexts.
-    # That direction matters: a blocklist has to anticipate every innocent
-    # sentence in English, which is the mistake that sank the loose matcher's
-    # sixth guard. A frame list only has to describe how a complaint is
-    # phrased, and a miss costs recall rather than inventing a symptom.
-    #
-    # `numb` was considered and deliberately left alone - it has no common
-    # non-medical sense. `spots` was considered and left alone too: licensing
-    # it needs "spots ON <body part>", which is a different shape, and it is
-    # recorded as a known limitation rather than half-fixed here.
     def _licensed(self, phrase, norm, start):
         """
-        True unless `phrase` is an ambiguous single word in an unlicensed
-        frame. Everything not in LICENSED passes straight through, so this
-        touches 4 phrases of 1,712 and nothing else.
+        True unless `phrase` is one of the ambiguous everyday words in
+        LICENSED and the word before it does not mark a complaint (see the
+        note above LICENSED). Every other phrase passes straight through.
         """
         allowed = LICENSED.get(phrase)
         if allowed is None:
             return True
         before = norm[:start].split()
-        # Only the immediately preceding word counts. Widening the window to
-        # two words in general re-admits "my RING barely fits", which is the
-        # sentence this exists for.
+        # Only the word right before counts; two words would let "my RING
+        # barely fits" through.
         if not before:
             return False
         if before[-1] in allowed:
             return True
-        # One exception, worth exactly one extra word: a quantity phrase ends
-        # in "of". Gold Set 1 has "i have stomach cramps and A LOT OF GAS but
-        # no diarrhoea", a real complaint the one-word window refused. The
-        # head noun is checked too, so "the SMELL of gas" stays refused.
+        # One exception: a quantity phrase ending in "of" ("a LOT OF gas"),
+        # but not "the SMELL of gas".
         if (before[-1] == "of" and len(before) >= 2
                 and before[-2] in {"lot", "lots", "loads", "plenty", "bit"}):
             return True
         return False
 
     def extract(self, text, age=None):
+        """
+        Extract the symptoms in `text` and return the result dict that the
+        server sends to the app (keys listed at the end of this method).
+
+        `age` applies the age rules during extraction. The app does not know
+        the age yet at this point, so it leaves it out and the server applies
+        the rules later through Pipeline.for_age().
+        """
         norm, idx_map = normalize_with_map(text)
 
-        # Correct typos BEFORE matching, so a corrected word can take part in
-        # an ordinary exact, synonym or compositional match. Correcting
-        # afterwards only ever recovered single words.
+        # Correct typos before matching, so a corrected word can take part in
+        # every pass.
         corrections = []
         if self.speller:
             fixed, corrections = self.speller.correct_text(norm)
@@ -439,9 +376,8 @@ class Layer1:
                 norm, idx_map = fixed, self._rebuild_map(norm, fixed, idx_map)
         consumed = [False] * len(norm)
 
-        # Matches are COLLECTED first and judged afterwards. An earlier version
-        # decided negation inline, which made it impossible to use a context
-        # engine that needs to see every span at once.
+        # Matches are collected first and judged in context afterwards, all
+        # at once.
         cands = []
         about_dependent = False
         seen_columns = set()
@@ -454,23 +390,18 @@ class Layer1:
                 consumed[i] = True
 
         def add(kind, name, span, matched, score, how, assess_span=None):
-            # Deduplicated by (kind, name, span), NOT by name alone. One column
-            # can legitimately appear twice with different contexts: "My sister
-            # had a dull ache behind my eyes, but I don't. I'm the one with a
-            # pounding headache" mentions `headache` for the sister and again
-            # for the patient. Keying on the name alone let the sister's
-            # mention claim the column and the patient's own headache vanished.
-            # The best status per column is chosen after assessment, below.
+            # Keyed by (kind, name, span), not by name alone: one column can
+            # appear twice in different contexts ("my sister had a headache
+            # ... I'm the one with a pounding headache"). The best status per
+            # column is chosen after assessment, below.
             key = (kind, name, span)
             if key in seen_columns:
                 return
             seen_columns.add(key)
             cands.append({"kind": kind, "name": name, "span": span,
                           "matched": matched, "score": score, "method": how,
-                          # Where the context engine should stand to judge
-                          # this match. Normally the match itself; see the
-                          # compositional pass for the one case where the two
-                          # differ.
+                          # Where the context engine judges this match.
+                          # Normally the match itself; see pass 3.
                           "assess_span": assess_span or span})
 
         # --- pass 1 and 2: exact column names and lexicon synonyms ----------
@@ -492,11 +423,9 @@ class Layer1:
 
         # --- pass 3: compositional, site + sensation within a short window --
         site_hits, sens_hits = [], []
-        # A trailing plural is allowed on a body part. 32 of the 85 sites had
-        # no plural form listed, so "my knuckles hurt" and "pain in my heels"
-        # matched nothing at all while the singular matched fine. A site only
-        # becomes a finding once a sensation pairs with it inside 40
-        # characters, so the extra letter cannot produce a symptom on its own.
+        # A trailing plural is allowed on a body part ("my knuckles hurt").
+        # A site only becomes a finding once a sensation pairs with it within
+        # 40 characters.
         for p_ in self._site_ordered:
             for m in re.finditer(rf"(?<!\w){re.escape(p_)}s?(?!\w)", norm):
                 site_hits.append((m.start(), m.end(), self.sites[p_]))
@@ -504,29 +433,14 @@ class Layer1:
             for m in re.finditer(rf"(?<!\w){re.escape(p_)}(?!\w)", norm):
                 sens_hits.append((m.start(), m.end(), self.sensations[p_]))
 
-        # Each SENSATION pairs with its NEAREST site only. Without this, one
-        # "pain" in "crushing pain in my chest and my left arm" paired with
-        # chest, arm, elbow, wrist, hand and shoulder at once - six symptoms
-        # from one word.
-        #
-        # A site is claimed by one sensation only. "pain in my knee and pain in
-        # my belly" has two "pain"s, and the second one's nearest site is still
-        # the knee - four characters away, against eleven for the belly. It
-        # paired with the knee, composed to `knee pain` a second time, was
-        # dropped as a duplicate, and the belly was never looked at: the whole
-        # second complaint vanished. Claiming makes the second "pain" move on
-        # to the next site it can reach instead of giving up.
-        # A QUALIFIER does not reach across a clause break. In "sharp pain in
-        # my knee and pain in my belly" the belly is 32 characters from
-        # "sharp" - inside the window - and "sharp abdominal pain" is a real
-        # column, so the qualifier jumped the conjunction and reported a sharp
-        # abdominal pain nobody described.
-        #
-        # A PLAIN sensation does reach across one, and must. Patients list
-        # body parts: "pain in my legs, arms and hips" is one "pain" governing
-        # three sites, and refusing to cross the comma cost 2.5 points of
-        # recall on CADEC. Only the qualifier is restricted, because only the
-        # qualifier decides which member of a family the finding is.
+        # Pairing rules:
+        #   * each sensation pairs with its nearest site that composes into a
+        #     column, so one "pain" does not become six symptoms;
+        #   * a site is claimed by one sensation only, so in "pain in my knee
+        #     and pain in my belly" the second "pain" moves on to the belly;
+        #   * a qualifier ("sharp", "burning") does not cross a clause break,
+        #     but a plain sensation does, because people list body parts:
+        #     "pain in my legs, arms and hips".
         pairs = []
         claimed = set()
         for ns, ne, sensation in sorted(sens_hits):
@@ -541,10 +455,8 @@ class Layer1:
                         and self._CLAUSE_BREAK.search(
                             norm, min(ne, se), max(ns, ss))):
                     continue
-                # A site is only claimed by a sensation it can actually
-                # compose with. Claiming it on a composition that fails
-                # ("sharp" plus the knee is not a column) left the site
-                # unavailable to the sensation that would have resolved it.
+                # Only claim a site this sensation can compose with ("sharp"
+                # + knee is not a column), leaving it free for another.
                 if not self._compose(site, sensation):
                     continue
                 claimed.add((ss, se))
@@ -556,25 +468,16 @@ class Layer1:
             if not resolved:
                 continue
             kind, name = resolved
-            # `seen_columns` holds (kind, name, span) now, so the old
-            # `name in seen_columns` test could never be true - dead since the
-            # dedup was re-keyed. The best-status pass collapsed the duplicate
-            # anyway, so behaviour was right and the check was a lie.
+            # Skip a column or family an earlier pass already found.
             if any(c["kind"] == kind and c["name"] == name for c in cands):
                 continue
             lo, hi = min(ss, ns), max(se, ne)
             if not free(lo, hi) and not (free(ss, se) or free(ns, ne)):
                 continue
             take(lo, hi)
-            # Judged at the SENSATION, not across the whole pairing.
-            #
-            # A composed span runs from the site to the sensation, so in "my
-            # knee isnt sore" it starts at "knee" and ends at "sore" - with
-            # the negator sitting inside it. Negation scope runs forward from
-            # the negator, the span began before it, and the denial never
-            # applied: `knee pain`, asserted. The same held for "my chest is
-            # not tight" and "my stomach isnt swollen". It is the sensation
-            # that is being denied, so that is where the engine has to stand.
+            # Judged at the sensation, not the whole site-to-sensation span:
+            # in "my knee isnt sore" the negator sits inside that span, and it
+            # is the soreness being denied.
             add(kind, name, (lo, hi), norm[lo:hi], SCORE_COMPOSED, "composed",
                 assess_span=(ns, ne))
 
@@ -605,11 +508,10 @@ class Layer1:
             norm, [c["assess_span"] for c in cands],
             original=text, idx_map=idx_map)
 
-        # Whose finding each match is, judged BEFORE the duplicates collapse
-        # and before DEPENDENT becomes PRESENT below - both throw away exactly
-        # what this needs. "my sister has a fever and I have a fever too" is
-        # one column matched twice, once for each person, and it belongs to
-        # both of them. See src/subject.py.
+        # --- whose finding each match is (see subject.py) -------------------
+        # Done before duplicates collapse and before DEPENDENT becomes
+        # PRESENT, because "my sister has a fever and I have a fever too"
+        # matches one column twice, once per person.
         whose = {}
         for i, c in enumerate(cands):
             st = statuses.get(i, PRESENT)
@@ -619,10 +521,8 @@ class Layer1:
                 "subject": None, "reply": None, "denied_subject": None,
                 "denied_reply": None, "present_for_other": False})
             if st == NEGATED:
-                # A denial says who does NOT have it. "my sister has a fever
-                # but i do not have a fever" is the sister's fever, denied by
-                # the user; "I don't have a fever but my son does" is the
-                # son's fever.
+                # A denial says who does NOT have it: in "I don't have a
+                # fever but my son does" the fever is the son's.
                 info["denied_subject"] = subject_mod.combine(
                     info["denied_subject"], who)
                 info["denied_reply"] = info["denied_reply"] or reply
@@ -649,17 +549,14 @@ class Layer1:
             if info["subject"] in (subject_mod.OTHER, subject_mod.BOTH,
                                    subject_mod.UNKNOWN) \
                     or info["reply"] == "other_has":
-                # Somebody else has, or may have, one of these findings, even
-                # where the context rules saw no relative: "she has a fever
-                # and i have a headache", "I don't have a fever but my son
-                # does". `unknown` only arises when someone else is named.
+                # Somebody else has, or may have, one of these findings, so
+                # the app should ask who the assessment is for.
                 if age is None:
                     about_dependent = True
 
-        # The same column may have been matched twice with different contexts.
-        # Keep the strongest claim: a symptom the patient asserts about
-        # themselves now outranks the same symptom mentioned as a relative's,
-        # as past history, or as a maybe.
+        # --- one status per column ------------------------------------------
+        # If a column matched more than once, keep the strongest claim: the
+        # user's own current symptom beats a relative's, a past one or a maybe.
         rank = {PRESENT: 0, DEPENDENT: 1, UNCERTAIN: 2, HISTORICAL: 3,
                 FAMILY: 4, AGE_MISMATCH: 5, NEGATED: 6}
         best = {}
@@ -673,35 +570,25 @@ class Layer1:
         statuses = {n: statuses.get(i, PRESENT)
                     for n, i in enumerate(sorted(keep))}
 
+        # --- sort every match into the output lists -------------------------
         symptoms, negated, clarify, excluded, confirm = [], [], [], [], []
         found_spans = []
-        # Everything the person denied, as text. Used to stop a family question
-        # offering an option they have already ruled out.
+        # Everything the person denied, as text, so a family question does not
+        # offer an option they already ruled out.
         denied_text = " ".join(
             norm[s:e] for s, e, kind in scope_spans(norm) if kind == "negated")
         for i, c in enumerate(cands):
             status = statuses.get(i, PRESENT)
-            # "my son has a fever" - the son is almost certainly who the app is
-            # being used for, so the symptom is KEPT and the result asks the app
-            # to confirm whose complaint this is. Dropping it (which is what
-            # ConText's FAMILY axis would do) lost three paediatric cases.
+            # Written about somebody else: keep it and let the app ask who the
+            # assessment is for, instead of guessing. A known `age` means the
+            # app already knows.
             if status in (DEPENDENT, FAMILY) and age is None:
-                # Whenever the complaint is written about somebody else, the app
-                # should ask who it is for rather than Layer 1 guessing. A
-                # parent typing "my son has a fever" is asking about the son; a
-                # carer typing "my granddad is more confused than usual" is
-                # asking about the granddad; someone typing "my mother has
-                # asthma" is giving background. Layer 1 cannot tell those
-                # apart, so it reports and the app asks. An `age` means the app
-                # already knows, so there is nothing to confirm.
                 about_dependent = True
             if status == DEPENDENT:
                 status = PRESENT
 
-            # An age the column cannot apply to. A 34-year-old does not have
-            # `irritable infant`; an 8-year-old does not have `vaginal bleeding
-            # after menopause`. Reported, never silently dropped - if the age
-            # is wrong, the symptom is still visible in `excluded`.
+            # An age the column cannot apply to (`irritable infant` at 34).
+            # Reported in `excluded`, never silently dropped.
             if age is not None and c["kind"] == "column" and status == PRESENT:
                 meta = self.vocab.get(c["name"], {})
                 lo, hi = meta.get("age_min"), meta.get("age_max")
@@ -715,9 +602,8 @@ class Layer1:
                         negated.append({"column": m, "matched_text": c["matched"],
                                         "layer": "lexicon"})
                 elif status != PRESENT:
-                    # `family` lets src/subject.py turn these back into one
-                    # question, not N asserted members, if they turn out to
-                    # belong to the person the assessment is for.
+                    # `family` lets subject.py turn these back into one
+                    # question if they turn out to be the assessed person's.
                     for m in members:
                         excluded.append({"column": m, "matched_text": c["matched"],
                                          "layer": "lexicon", "status": status,
@@ -733,12 +619,9 @@ class Layer1:
                                          "score": 0.90})
                         found_spans.append((left[0], c["span"]))
                         continue
-                    # The wording may answer the question even though the match
-                    # came through as a family: `upper right belly pain` matches
-                    # on `belly pain`, and "upper" sits outside that span. Only
-                    # the clause counts, and only one surviving member resolves
-                    # it - two mean the person named two things at once, which
-                    # narrows the question instead of answering it.
+                    # The clause may already answer the question ("upper right
+                    # belly pain"). Exactly one picked member resolves it; two
+                    # only narrow the question.
                     picked = [m for m in self._selected_members(
                         c["name"], self._qualifier_window(norm, c["span"]))
                         if m in left]
@@ -756,9 +639,8 @@ class Layer1:
                         "question": self.vocab[members[0]]["question"],
                         "family": c["name"],
                     })
-                    # A modifier can attach to a family too: "severe" plus the
-                    # abdominal pain family IS the acute-abdomen case, and it
-                    # would be lost if only resolved columns were offered.
+                    # Modifiers can attach to a family too ("severe" + belly
+                    # pain).
                     found_spans.append((c["name"], c["span"]))
                 continue
 
@@ -768,11 +650,7 @@ class Layer1:
                 negated.append(base)
             elif status == UNCERTAIN:
                 # "I might be getting a cough, or maybe it's just
-                # constipation?" - the person is weighing two possibilities.
-                # Neither is asserted, so neither is a 1 in the vector, but
-                # both are worth one question. Returning them only under
-                # `excluded` made a whole template of sentences look like
-                # Layer 1 had found nothing at all.
+                # constipation?": not asserted, but worth one yes/no question.
                 confirm.append({**base, "status": status,
                                 "question": f"Do you have {c['name']}?"})
                 excluded.append({**base, "status": status})
@@ -800,43 +678,29 @@ class Layer1:
                 else:
                     symptoms.append({**base, "method": c["method"],
                                      "score": c["score"]})
-                    # Where in the sentence this symptom was found, so a
-                    # severity or onset word can be attached to the nearest
-                    # one. Not part of the published contract - stripped
-                    # below before the result is returned.
+                    # Where the symptom was found, so a severity or onset
+                    # word can attach to the nearest one.
                     found_spans.append((c["name"], c["span"]))
 
-        # Never record a member of a family and ask which member it is.
-        # "sharp pain low down in my belly" matched twice - once compositionally
-        # on sharp + belly, once on the phrase `pain low down in my belly` - and
-        # came back having resolved `sharp abdominal pain` while still asking
-        # "where is the pain, and does it feel sharp or burning?". The app would
-        # have stored the answer and then asked the question. Whichever match
-        # resolved wins; a question about a family already answered is dropped.
+        # Never record a family member and also ask which member it is: a
+        # question about a family that is already resolved is dropped.
         resolved_families = {self._family_of(s["column"]) for s in symptoms}
         resolved_families.discard("")
         clarify = [c for c in clarify if c["family"] not in resolved_families]
-        # One question per family. "my belly hurts. and my leg too, and my
-        # feet. everything hurts" matched the lower-limb family twice and put
-        # the same hip-knee-ankle-foot question on the screen twice.
+        # One question per family.
         _asked = set()
         clarify = [c for c in clarify
                    if not (c["family"] in _asked or _asked.add(c["family"]))]
 
-        # The offsets come free from _fragments and used to be discarded.
-        # Layer 2 needs them: to judge whether a fragment it places is denied
-        # or somebody else's, it has to ask the SAME context assessor where
-        # that fragment sits, and the assessor works in offsets. Without these
-        # Layer 2 would have to find the fragment by string search, or keep
-        # its own copy of the context engine - which is exactly the
-        # duplication this contract exists to prevent.
+        # Leftover text (two words or more) and its offsets. The offsets let
+        # a later layer ask the same context assessor about a fragment.
         _frags = [(f, a, b) for f, a, b in self._fragments(norm, consumed)
                   if len(f.split()) >= 2]
         unmatched = [f for f, _, _ in _frags]
         unmatched_spans = [(a, b) for _, a, b in _frags]
         covered = len(norm) - consumed.count(False)
 
-        # Whose finding it is, on every finding. A family match lends its
+        # Put the subject label on every finding. A family match lends its
         # label to the members it was expanded into.
         by_column, by_family = {}, {}
         for (kind, name), info in whose.items():
@@ -861,20 +725,9 @@ class Layer1:
         for c in clarify:
             c.update(by_family.get(c["family"], unknown))
 
-        # A human-readable label on every finding.
-        #
-        # `column` is the vocabulary's own name, and some of those names are
-        # unusable in front of a person: `coryza`, `melena`, `paresthesia`,
-        # `skin dryness, peeling, scaliness, or roughness`. data/display_labels
-        # .csv already carries the words to show instead - "head cold", "black
-        # poo", "tingly" - and the follow-up logic has been using them for its
-        # buttons all along, while every other finding came out with the raw
-        # column name. An app rendering a symptom summary would have shown the
-        # patient "melena".
-        #
-        # Added as an extra key, never replacing `column`: the measurements,
-        # the feature vector and the classifier all key on the column name and
-        # must keep seeing it unchanged.
+        # Plain words for every finding ("head cold" for `coryza`), added as
+        # `display`. `column` is kept unchanged, because the model and the
+        # measurements key on it.
         for group in (symptoms, negated, excluded, confirm):
             for f in group:
                 f["display"] = self.display_label(f["column"])
@@ -888,18 +741,12 @@ class Layer1:
             "negated": negated,
             "excluded": excluded,
             "clarify": clarify,
-            # Matched, but not asserted - ask before using. Uncertain
-            # mentions and anything about a dependent land here.
+            # Matched but not asserted: ask the user before using it.
             "confirm": confirm,
-            # Severity, onset, duration and progression - the words no column
-            # can hold. Reported, never acted on: whether "severe abdominal
-            # pain" means the emergency department is a clinical judgement and
-            # belongs in the clinic layer. See src/modifiers.py.
+            # Severity, onset, duration and progression (modifiers.py).
             "modifiers": mods_mod.attach(mods_mod.find(norm), found_spans),
-            # Escalation facts, from the vocabulary's own `red_flag` column.
-            # ONLY asserted symptoms count: a denied or historical red flag
-            # must not escalate anyone. The clinic layer should read this
-            # instead of running its own regexes over the raw text.
+            # Red flags from the vocabulary. Only asserted symptoms count: a
+            # denied or past red flag must not escalate anyone.
             "red_flags": [
                 {"column": s["column"], "level": self.vocab[s["column"]]["red_flag"],
                  "reason": self.vocab[s["column"]]["red_flag_reason"],
@@ -910,11 +757,8 @@ class Layer1:
             ],
             "unmatched": unmatched,
             "unmatched_spans": unmatched_spans,
-            # (column, (start, end)) for every symptom we asserted, in
-            # NORMALISED coordinates - the same span `modifiers` attaches on.
-            # Layer 3 reads this to notice when a column it wants to add covers
-            # text a different column already claimed: "my knee, not my elbow,
-            # is sore" must not end up asserting both. See layer3_llm.extend.
+            # (column, (start, end)) in normalised text for every asserted
+            # symptom. Layer 3 uses it to spot two columns over the same words.
             "found_spans": [[c, [s[0], s[1]]] for c, s in found_spans],
             "coverage": round(covered / len(norm), 3) if norm else 0.0,
             "n_found": len(symptoms) + len(negated) + len(clarify) + len(excluded),
@@ -922,17 +766,16 @@ class Layer1:
             "layers_run": ["lexicon"],
             "context_engine": self.context.engine,
             "corrections": corrections,
-            # True when the complaint was written about a child or other
-            # dependent. The app should confirm who it is for before
-            # acting on the symptoms.
+            # True when the text is (partly) about someone else: the app asks
+            # who the assessment is for.
             "confirm_subject": about_dependent,
         }
 
     @staticmethod
     def _rebuild_map(old, new, idx_map):
         """
-        Re-align the original-text index map after spelling correction changed
-        word lengths. Maps each corrected word back to where its misspelling
+        Re-align the index map after spelling correction changed word
+        lengths: each corrected word maps back to where its misspelling
         started in the user's text.
         """
         out, oi = [], 0
@@ -961,39 +804,3 @@ class Layer1:
             out.append(("".join(buf).strip(), start, len(norm)))
         return [(f, s, e) for f, s, e in out if f]
 
-
-if __name__ == "__main__":
-    L = Layer1(Path(__file__).resolve().parent.parent / "data")
-    e = L.engines()
-    print(f"context engine : {e['context']}")
-    if e["context_note"]:
-        print(f"                 (medspaCy unavailable -> {e['context_note']})")
-    if e.get("context_rules"):
-        print(f"                 {e['context_rules']}")
-    print(f"fuzzy backend  : {e['fuzzy']}")
-
-    cases = [
-        "I've had a cough and fever for three days and I'm exhausted",
-        "my tummy is killing me since yesterday and I feel sick, but no fever",
-        "runny nose, watery eyes and I keep sneezing",
-        "coughing blood and short of breath",
-        "my left knee is swollen and stiff",
-        "I don't have chest pain, just a sore throat",
-        "no fever, my head hurts",
-        "feeling nauseus with dizzyness and vomitting",
-        "my mother has asthma but I just have a cough",
-        "I had a fever last week, now just tired",
-    ]
-    for c in cases:
-        r = L.extract(c)
-        print(f"\n{'='*72}\n{c}")
-        for s_ in r["symptoms"]:
-            print(f"   + {s_['column']:<30} '{s_['matched_text']}'  [{s_['method']} {s_['score']}]")
-        for n in r["negated"]:
-            print(f"   - {n['column']:<30} '{n['matched_text']}'  DENIED")
-        for x in r["excluded"]:
-            print(f"   ~ {x['column']:<30} '{x['matched_text']}'  {x['status'].upper()}")
-        for c2 in r["clarify"]:
-            print(f"   ? {c2['family']:<30} '{c2['matched_text']}'")
-        if r["unmatched"]:
-            print(f"   ...unmatched: {r['unmatched']}")

@@ -82,6 +82,7 @@ abstract class LocationPlatformAccess {
   Future<bool> openLocationSettings();
 }
 
+/// The real [LocationPlatformAccess], using the geolocator package.
 class GeolocatorPlatformAccess implements LocationPlatformAccess {
   const GeolocatorPlatformAccess();
 
@@ -120,6 +121,7 @@ abstract class PermissionPromptRecord {
   Future<void> markRequested();
 }
 
+/// [PermissionPromptRecord] kept in the phone's shared preferences.
 class SharedPreferencesPromptRecord implements PermissionPromptRecord {
   const SharedPreferencesPromptRecord();
 

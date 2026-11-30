@@ -8,6 +8,9 @@ import 'screens/welcome_screen.dart';
 import 'theme/mata_page_transitions.dart';
 import 'theme/mata_theme.dart';
 
+// App entry point: starts Firebase, then shows the welcome screen or the
+// home screen depending on whether someone is signed in.
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
 
@@ -16,6 +19,7 @@ Future<void> main() async {
   runApp(const MainApp());
 }
 
+/// The root widget: app-wide theme and the Android page transition.
 class MainApp extends StatelessWidget {
   const MainApp({super.key});
 
@@ -36,6 +40,9 @@ class MainApp extends StatelessWidget {
   }
 }
 
+/// Decides the first screen. A stored session is checked with Firebase
+/// first; if the account was deleted or disabled meanwhile, the user is
+/// signed out and told that the session has ended.
 class AuthGate extends StatefulWidget {
   const AuthGate({super.key});
 
@@ -58,8 +65,9 @@ class _AuthGateState extends State<AuthGate> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    // Ready before the first slide, which shows a still picture of the next
-    // screen and must not catch it before its artwork has loaded.
+    // Load the shared artwork and fonts early, so the first page transition
+    // (which slides a still picture of the next screen) never shows it
+    // half-loaded.
     precacheImage(const AssetImage('assets/images/background.png'), context);
     precacheImage(
       const AssetImage('assets/images/mata_logo_corner.png'),
@@ -68,6 +76,8 @@ class _AuthGateState extends State<AuthGate> {
     MataText.preload();
   }
 
+  /// Reloads the signed-in user, if any, to catch a session that is no
+  /// longer valid.
   Future<void> _checkStoredSession() async {
     final user = FirebaseAuth.instance.currentUser;
 

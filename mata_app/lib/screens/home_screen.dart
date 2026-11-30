@@ -17,6 +17,9 @@ import 'symptom_review_screen.dart';
 import '../services/assessment_service.dart';
 import 'symptom_details_screen.dart';
 
+/// The home page, where the user describes their symptoms in their own
+/// words and submits them. A submission is saved first, then analysed on
+/// [AnalyzingScreen].
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
@@ -323,6 +326,10 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
+/// Sends the description to the server and, from the result, opens the
+/// rest of the assessment in order: who it is for, the "which kind?"
+/// questions, the review, then the details of each confirmed symptom.
+/// When the analysis cannot go ahead it returns home with the reason.
 class AnalyzingScreen extends StatefulWidget {
   const AnalyzingScreen({
     super.key,

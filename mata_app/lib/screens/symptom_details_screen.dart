@@ -7,6 +7,9 @@ import '../widgets/severity_scale.dart';
 import '../widgets/stroke_background.dart';
 import 'symptom_completion_screen.dart';
 
+/// Asks, one confirmed symptom at a time, for its optional details, such as
+/// how severe it is and how long it has lasted. Details already found in the
+/// description are filled in from [modifiers].
 class SymptomDetailsScreen extends StatefulWidget {
   const SymptomDetailsScreen({
     super.key,

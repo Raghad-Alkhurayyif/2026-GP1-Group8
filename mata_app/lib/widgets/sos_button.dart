@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 import '../screens/sos_screen.dart';
 import '../theme/mata_theme.dart';
 
+/// The SOS button shown at the top of every page inside the app (PBI-19).
+/// Tapping it starts the SOS flow at once.
 class SosButton extends StatelessWidget {
   const SosButton({
     this.onTap,

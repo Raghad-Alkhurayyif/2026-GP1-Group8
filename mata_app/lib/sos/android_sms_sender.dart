@@ -8,7 +8,12 @@ import '../models/emergency_contact.dart';
 import 'location_service.dart';
 import 'sos_sender.dart';
 
-/// One instance belongs to one SOS screen. Preparation never sends an SMS.
+/// Sends the SOS text message from the phone itself, through the 'mata/sms'
+/// platform channel (SmsBridge.kt).
+///
+/// [prepare] fixes the recipient, asks for the SMS permission and picks the
+/// SIM; it never sends anything. [send] then sends the message once. One
+/// instance belongs to one SOS screen.
 class AndroidSmsSender implements SosSender {
   AndroidSmsSender({MethodChannel? channel})
     : _channel = channel ?? const MethodChannel('mata/sms');
@@ -36,6 +41,7 @@ class AndroidSmsSender implements SosSender {
 
   @override
   Future<SosResult?> prepare(EmergencyContact contact) async {
+    // A newer prepare() makes the answers of an older one void.
     final generation = ++_generation;
     _contact = null;
     _subscription = null;
@@ -88,12 +94,14 @@ class AndroidSmsSender implements SosSender {
     retryAllowed: true,
   );
 
+  /// The alert text, with a map link when the location is known.
   static String composeMessage(LocationResult location) =>
       'MATA SOS: I need help. Please contact me immediately.\n'
       '${location.isAvailable ? 'My location: ${location.mapLink}' : 'My location is unavailable.'}';
 
   @override
   Future<SosResult> send({required LocationResult location}) =>
+      // Repeated calls return the first attempt, so it is never sent twice.
       _dispatch ??= _sendOnce(location);
 
   Future<SosResult> _sendOnce(LocationResult location) async {
@@ -102,6 +110,8 @@ class AndroidSmsSender implements SosSender {
     if (contact == null || subscription == null) {
       return _failure('not_prepared');
     }
+    // A random id for this attempt. The Android side records it before
+    // sending, so the same attempt is never sent twice.
     final random = Random.secure();
     final id = List.generate(
       16,
@@ -120,6 +130,8 @@ class AndroidSmsSender implements SosSender {
     } catch (_) {
       status = 'unknown';
     }
+    // Map the Android status to an outcome. Retry is offered only for
+    // reasons that mean the message was certainly not sent.
     final outcome = switch (status) {
       'sent' => SosOutcome.sent,
       'partial' => SosOutcome.partial,

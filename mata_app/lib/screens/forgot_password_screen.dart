@@ -5,6 +5,7 @@ import '../services/auth_service.dart';
 import '../theme/mata_theme.dart';
 import '../widgets/road_scene.dart';
 
+/// Sends a password reset email to the address the user enters.
 class ForgotPasswordScreen extends StatefulWidget {
   const ForgotPasswordScreen({super.key});
 

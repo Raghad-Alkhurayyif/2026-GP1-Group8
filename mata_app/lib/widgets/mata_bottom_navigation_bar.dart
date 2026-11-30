@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import '../theme/mata_theme.dart';
 
+/// The bar at the bottom of the main pages: Home, History and Account.
+/// An item with no tap handler does nothing when tapped.
 class MataBottomNavigationBar extends StatelessWidget {
   const MataBottomNavigationBar({
     required this.currentIndex,
@@ -75,6 +77,7 @@ class MataBottomNavigationBar extends StatelessWidget {
   }
 }
 
+/// One item of the bar.
 class _NavigationItem extends StatelessWidget {
   const _NavigationItem({
     required this.icon,

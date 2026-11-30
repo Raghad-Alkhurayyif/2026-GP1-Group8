@@ -4,6 +4,9 @@ import '../theme/mata_theme.dart';
 import '../widgets/sos_button.dart';
 import '../widgets/stroke_background.dart';
 
+/// The review page: every symptom found is shown for the user to confirm
+/// or remove, together with what was denied, set aside or unclear, so
+/// nothing is dropped without the user seeing it.
 class SymptomReviewScreen extends StatefulWidget {
   const SymptomReviewScreen({
     super.key,
@@ -869,6 +872,7 @@ class _SymptomReviewScreenState extends State<SymptomReviewScreen> {
   }
 }
 
+/// One symptom on the review page and the user's answer for it.
 class _ReviewedSymptom {
   const _ReviewedSymptom({
     required this.column,

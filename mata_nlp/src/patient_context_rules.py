@@ -1,23 +1,20 @@
 """
-ConText trigger rules written for PATIENT language.
+ConText trigger rules written for patient language.
 
-Why this file exists. ConText ships a default rule set built for clinical
-notes: "history of", "status post", "s/p", "rule out", "r/o", "differential
-includes". Run against patient-written text those triggers never fire - this
-project measured exactly zero modifiers found in "I had a fever last week, now
-just tired", where "last week" should mark the fever as historical.
+ConText (Harkema et al., 2009) is an algorithm plus a rule set. Its default
+rules are clinical shorthand ("history of", "status post", "r/o") and do not
+fire on patient wording such as "I had a fever last week". This table keeps
+the algorithm and replaces the rules. local_context.py applies it.
 
-That is not a defect in ConText. ConText is an ALGORITHM - scope, direction,
-termination - plus a rule set for one domain. Adapting the rule set to a new
-domain is the intended way to use it, and it is what this file does.
+Direction:
+    FORWARD    the trigger comes BEFORE the symptom   "my mother has asthma"
+    BACKWARD   the trigger comes AFTER the symptom    "a fever last week"
+    TERMINATE  ends any scope that reaches it
 
-Direction, which is easy to get backwards:
-    FORWARD   the trigger comes BEFORE the symptom   "my mother has asthma"
-    BACKWARD  the trigger comes AFTER the symptom    "a fever last week"
-
-Categories used here match ConText's own:
-    HISTORICAL           the patient's, but not now
+Categories (ConText's own, plus DEPENDENT):
+    HISTORICAL           the user's, but not now
     FAMILY               somebody else's
+    DEPENDENT            somebody the user may be asking on behalf of
     POSSIBLE_EXISTENCE   mentioned, not asserted
 
 Owner: Aljoury.
@@ -27,14 +24,10 @@ Owner: Aljoury.
 PATIENT_RULES = [
     # ---- HISTORICAL: it happened, but it is not happening now --------------
     ("last week", "HISTORICAL", "BACKWARD"),
-    # "last week" does not match inside "last weekend" - the word boundary
-    # falls between "week" and "end" - so the weekend needed its own rule.
-    # Aljoury's sentence 3 lost it: "I had a fever last weekend, it's gone now".
+    # "last week" does not match inside "last weekend", so it has its own rule.
     ("last weekend", "HISTORICAL", "BACKWARD"),
     ("over the weekend", "HISTORICAL", "BACKWARD"),
-    # Seasons. Found by src/find_trigger_gaps.py: "last winter" appears 13
-    # times across the test sentences and nothing covered it, while every
-    # other "last <period>" did.
+    # Seasons.
     ("last winter", "HISTORICAL", "BACKWARD"),
     ("last summer", "HISTORICAL", "BACKWARD"),
     ("last spring", "HISTORICAL", "BACKWARD"),
@@ -64,25 +57,13 @@ PATIENT_RULES = [
     ("previously", "HISTORICAL", "FORWARD"),
     ("when i was younger", "HISTORICAL", "FORWARD"),
     ("as a child", "HISTORICAL", "FORWARD"),
-    # NOT a bare "i had" - it is how people open almost any complaint
-    # ("I had a fever and sore throat last week but... this cough"), and it
-    # marked the CURRENT symptom historical. Real use caught this.
+    # Not a bare "i had": people open almost any complaint with it, including
+    # current ones.
     ("i used to have", "HISTORICAL", "FORWARD"),
     ("i had it", "HISTORICAL", "FORWARD"),
-    # From the gold set's dev half. Seven status errors were a symptom the
-    # person says plainly is over, in a shape none of the rules above carried:
-    #
+    # A symptom the person says is over:
     #   "i had terrible migraines in high school but HAVE NOT HAD ONE IN YEARS"
-    #   "i had awful back spasms during finals and HAVE NOT HAD THEM SINCE"
-    #   "my hand USED TO go numb when i cycled but it stopped"
     #   "a horrible sore throat TWO WEEKS AGO but its COMPLETELY CLEARED now"
-    #   "a fever and body aches at the start of the month, RECOVERED FULLY"
-    #
-    # "have not had X since/in years" is the important one: it is a denial of
-    # the symptom NOW, which the negation axis reads correctly as a denial, and
-    # the sentence it sits in is reporting the symptom in the PAST. Historical
-    # is the honest reading of the pair, and it is scored on its own axis
-    # rather than counted as a current complaint.
     ("have not had one in", "HISTORICAL", "BACKWARD"),
     ("have not had them since", "HISTORICAL", "BACKWARD"),
     ("have not had one since", "HISTORICAL", "BACKWARD"),
@@ -99,29 +80,12 @@ PATIENT_RULES = [
     ("but it stopped", "HISTORICAL", "BACKWARD"),
     ("it has healed", "HISTORICAL", "BACKWARD"),
     ("its healed", "HISTORICAL", "BACKWARD"),
-    # From Gold Set 2's dev half, October 2026. Eight findings recorded a
-    # resolved symptom as CURRENT, which is the wrong direction for urgency.
-    #
-    # The cause was not verb tense, as first assumed, but gaps in this list.
-    # Every "last <period>" was covered and the commonest past-time word in
-    # English was not:
-    #
-    #   "stood up fast YESTERDAY everything spun for a sec then fine today"
-    #   "nose bled a little ON SATURDAY stopped quick no more since then"
-    #   "had coffee and felt tiny flutter in chest for few secs THEN STOPPED"
-    #   "felt freezing then boiling LAST NITE no clue why"
-    #
-    # `i had a headache yesterday but it is gone now` was read correctly, which
-    # concealed the gap - it passed on "but it is gone now", not on "yesterday".
-    #
-    # These are BIDIRECTIONAL in local_context, because unlike "two weeks ago"
-    # a day word is as often placed before the symptom as after it ("yesterday
-    # everything spun"). "since yesterday" and "for a day" stay ONGOING through
-    # the existing ONGOING_PREFIXES check, the same protection "last night"
-    # already relies on.
+    # Day words: "stood up fast YESTERDAY everything spun". local_context.py
+    # treats these as BIDIRECTIONAL, because a day word comes before the
+    # symptom as often as after it. "since yesterday" stays ongoing (see
+    # ONGOING_PREFIXES there).
     ("yesterday", "HISTORICAL", "BACKWARD"),
-    # Informal spelling. The lexicon's own spell corrector does not touch
-    # context triggers, so the variant needs its own rule.
+    # Informal spelling; the spell corrector does not touch context triggers.
     ("last nite", "HISTORICAL", "BACKWARD"),
     ("on monday", "HISTORICAL", "BACKWARD"),
     ("on tuesday", "HISTORICAL", "BACKWARD"),
@@ -130,25 +94,19 @@ PATIENT_RULES = [
     ("on friday", "HISTORICAL", "BACKWARD"),
     ("on saturday", "HISTORICAL", "BACKWARD"),
     ("on sunday", "HISTORICAL", "BACKWARD"),
-    # Resolution phrasings the list did not carry. "and it stopped" and "but it
-    # stopped" were there; the commonest spoken form, "then stopped", was not.
+    # More ways of saying it has stopped.
     ("then stopped", "HISTORICAL", "BACKWARD"),
     ("then it stopped", "HISTORICAL", "BACKWARD"),
     ("no more since then", "HISTORICAL", "BACKWARD"),
     ("none since then", "HISTORICAL", "BACKWARD"),
     ("then fine today", "HISTORICAL", "BACKWARD"),
-    # Bare "used to", generalising the three templates above. "my hand used to
-    # go numb" is not "i used to have" or "i used to get", and the symptom is
-    # as over as in either.
+    # Bare "used to": "my hand used to go numb".
     ("used to", "HISTORICAL", "FORWARD"),
 
     # ---- DEPENDENT: the person being described may BE the patient ----------
-    # A parent typing "my son has a fever" is almost always asking about the
-    # son, not reporting a relative's illness - the son is the patient and the
-    # app is being used by proxy. ConText has no such category; it would call
-    # this FAMILY and drop the symptom, which is how three paediatric test
-    # cases broke. These are reported separately so the app can confirm who the
-    # complaint is about rather than guessing.
+    # A parent typing "my son has a fever" is usually asking about the son.
+    # ConText would call this FAMILY and drop the symptom; DEPENDENT keeps it
+    # so the app can ask who the assessment is for.
     ("my son", "DEPENDENT", "FORWARD"),
     ("my daughter", "DEPENDENT", "FORWARD"),
     ("my child", "DEPENDENT", "FORWARD"),
@@ -175,11 +133,7 @@ PATIENT_RULES = [
     ("my grandma", "FAMILY", "FORWARD"),
     ("my nan", "FAMILY", "FORWARD"),
     ("my grandfather", "FAMILY", "FORWARD"),
-    # Relatives the first pass missed. Found while fixing the two scope bugs
-    # above: the rule list only had the obvious nouns, so "my partner has a
-    # cough" recorded the cough as the patient's own. A relative who is not a
-    # child is FAMILY (not the patient's symptom); a child is DEPENDENT, which
-    # additionally makes the app ask whose complaint this is.
+    # More relatives. Adults are FAMILY; children are DEPENDENT.
     ("my partner", "FAMILY", "FORWARD"),
     ("my boyfriend", "FAMILY", "FORWARD"),
     ("my girlfriend", "FAMILY", "FORWARD"),
@@ -207,19 +161,13 @@ PATIENT_RULES = [
     ("i am worried it is", "POSSIBLE_EXISTENCE", "FORWARD"),
     ("worried it might be", "POSSIBLE_EXISTENCE", "FORWARD"),
     ("i thought it was", "POSSIBLE_EXISTENCE", "FORWARD"),
-    # "I thought I had a swollen eyelid" - raised, not asserted. Where a
-    # retraction follows ("...but actually I don't") the denial still wins,
-    # because `assess` tests denial before the certainty axis.
+    # "I thought I had a swollen eyelid". If a retraction follows ("...but
+    # actually I don't") the denial wins, because denial is tested first.
     ("i thought i had", "POSSIBLE_EXISTENCE", "FORWARD"),
     ("i think it might be", "POSSIBLE_EXISTENCE", "FORWARD"),
     ("i wonder if it is", "POSSIBLE_EXISTENCE", "FORWARD"),
     ("wondering if i have", "POSSIBLE_EXISTENCE", "FORWARD"),
-    # The two above are the same thought with the subject moved, and between
-    # them they missed "wondering if it could be X" - which the Layer 2
-    # calibration run turned up repeatedly in real leftovers. Without this,
-    # Layer 2 reads a DIAGNOSIS the person is guessing at ("I'm wondering if
-    # it could be vertigo, but that's just a guess") and files the symptom as
-    # asserted. These two generalise the pair rather than matching a template.
+    # General forms of the two above: "wondering if it could be vertigo".
     ("wondering if", "POSSIBLE_EXISTENCE", "FORWARD"),
     ("i wonder if", "POSSIBLE_EXISTENCE", "FORWARD"),
     ("could it be", "POSSIBLE_EXISTENCE", "FORWARD"),
@@ -228,12 +176,9 @@ PATIENT_RULES = [
     ("not sure if it is", "POSSIBLE_EXISTENCE", "FORWARD"),
     ("is this", "POSSIBLE_EXISTENCE", "FORWARD"),
     ("do i have", "POSSIBLE_EXISTENCE", "FORWARD"),
-    # From the gold set's dev half. "i think im short of breath? i can talk
-    # fine" and "i might have a fever my forehead feels warm but the
-    # thermometer keeps changing" are both people weighing a symptom, not
-    # reporting one, and both were filed as asserted. The wordings that carry
-    # a negator ("not sure if", "cant tell if") are HEDGED_NEGATORS in
-    # normalize.py instead - see the note there.
+    # The person is weighing a symptom: "i think im short of breath?".
+    # Wordings with a negator ("not sure if", "cant tell if") are
+    # HEDGED_NEGATORS in normalize.py instead.
     ("i think i am", "POSSIBLE_EXISTENCE", "FORWARD"),
     ("i think i have", "POSSIBLE_EXISTENCE", "FORWARD"),
     ("i might have", "POSSIBLE_EXISTENCE", "FORWARD"),
@@ -241,15 +186,9 @@ PATIENT_RULES = [
     ("it could be", "POSSIBLE_EXISTENCE", "FORWARD"),
 
     # ---- HYPOTHETICAL: a risk described, not a symptom reported ------------
-    # From the LLM layer's output on real forum text. A patient quoting what
-    # a doctor or a leaflet told them to expect is not reporting it:
-    #
-    #   "the doctor did say to only take it 5 days because it CAN CAUSE
-    #    extreme stomach pain if taken too long"
-    #
-    # was read as an assertion of stomach pain. The symptom belongs to a
-    # warning about the future, and the right status is uncertain: not
-    # counted, but offered for confirmation rather than silently dropped.
+    # A warning the user was given, not a symptom they have: "it CAN CAUSE
+    # stomach pain if taken too long". Marked uncertain, so it is asked
+    # about rather than counted.
     ("can cause", "POSSIBLE_EXISTENCE", "FORWARD"),
     ("could cause", "POSSIBLE_EXISTENCE", "FORWARD"),
     ("may cause", "POSSIBLE_EXISTENCE", "FORWARD"),
@@ -266,12 +205,8 @@ PATIENT_RULES = [
     ("in case of", "POSSIBLE_EXISTENCE", "FORWARD"),
 
     # ---- COUNTERFACTUAL: something they did NOT have ----------------------
-    # "I would rather have had A MIGRAINE than the pain I suffered after
-    # taking one of these pills" asserted `headache`. They did not have one;
-    # the migraine is the thing they would have preferred. Note the second
-    # half of that sentence - "the pain I suffered" - is real, which is why
-    # `than` has to stop the scope rather than the whole sentence being
-    # discarded.
+    # "I would rather have had A MIGRAINE than the pain I suffered": the
+    # migraine never happened, the pain did, so "than" ends the scope.
     ("would rather have had", "POSSIBLE_EXISTENCE", "FORWARD"),
     ("would rather have", "POSSIBLE_EXISTENCE", "FORWARD"),
     ("would have preferred", "POSSIBLE_EXISTENCE", "FORWARD"),
@@ -280,11 +215,9 @@ PATIENT_RULES = [
     ("than", "TERMINATE", "TERMINATE"),
 
     # ---- TERMINATE: where a modifier's reach stops -------------------------
-    # Patients separate complaints with these, which the clinical rule set
-    # does not expect.
+    # Patients separate one complaint from the next with these, so a
+    # HISTORICAL scope does not run on into a current symptom.
     ("but now", "TERMINATE", "TERMINATE"),
-    # The sentence break after a resolved complaint. Without these, a
-    # HISTORICAL modifier ran on into the next sentence's real symptom.
     ("the only thing", "TERMINATE", "TERMINATE"),
     ("what is bothering me", "TERMINATE", "TERMINATE"),
     ("bothering me is", "TERMINATE", "TERMINATE"),
@@ -298,10 +231,10 @@ PATIENT_RULES = [
 
 def build(ConTextRule):
     """
-    Turn the table above into ConTextRule objects.
+    Turn the table above into medspaCy ConTextRule objects.
 
-    Takes the class as an argument so this module imports with no dependencies
-    and can be read, tested and reviewed without medspaCy installed.
+    Used only by the optional medspaCy comparison in context_assess.py. The
+    class is passed in so this module has no dependencies.
     """
     out = []
     for literal, category, direction in PATIENT_RULES:
@@ -312,10 +245,3 @@ def build(ConTextRule):
             out.append(ConTextRule(literal, category, rule=direction))
     return out
 
-
-if __name__ == "__main__":
-    import collections
-    c = collections.Counter(cat for _, cat, _ in PATIENT_RULES)
-    print(f"{len(PATIENT_RULES)} patient-language ConText rules")
-    for k, v in c.most_common():
-        print(f"  {k:<20} {v}")

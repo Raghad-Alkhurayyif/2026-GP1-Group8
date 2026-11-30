@@ -7,6 +7,7 @@ import '../theme/mata_theme.dart';
 import '../widgets/sos_button.dart';
 import '../widgets/stroke_background.dart';
 
+/// Edits the user's name and date of birth.
 class EditPersonalInformationScreen extends StatefulWidget {
   const EditPersonalInformationScreen({super.key});
 
@@ -371,6 +372,7 @@ class _EditPersonalInformationScreenState
   }
 }
 
+/// The label above a field.
 class _FieldLabel extends StatelessWidget {
   const _FieldLabel({required this.text});
 

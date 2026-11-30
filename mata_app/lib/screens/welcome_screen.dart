@@ -5,6 +5,7 @@ import '../widgets/road_scene.dart';
 import 'sign_in_screen.dart';
 import 'sign_up_screen.dart';
 
+/// The first page for a signed-out user, leading to sign in or sign up.
 class WelcomeScreen extends StatelessWidget {
   const WelcomeScreen({super.key});
 

@@ -1,3 +1,14 @@
+# Ma'ta API server (FastAPI). The app sends the user's symptom description
+# here; the NLP pipeline in mata_nlp/ extracts the symptoms.
+#
+#   GET  /health          is the server up?
+#   POST /extract         description -> recognized symptoms
+#   POST /assign-subject  keep only the findings of the person assessed
+#   POST /apply-age       apply the age rules once the age is known
+#
+# Run from the repository root (see README.md):
+#   python -m uvicorn mata_server.main:app --host 0.0.0.0 --port 8000
+
 from pathlib import Path
 from typing import Literal
 
@@ -8,6 +19,7 @@ from pydantic import BaseModel, field_validator
 from mata_nlp.pipeline import Pipeline
 
 
+# GEMINI_API_KEY is read from mata_server/.env (copy .env.example).
 load_dotenv(Path(__file__).with_name(".env"))
 
 app = FastAPI(
@@ -15,12 +27,16 @@ app = FastAPI(
     version="1.0.0",
 )
 
+# Loaded once at start-up. Follow-up questions wait for the Sprint 3 model,
+# and Layer 2 (embeddings) was rejected, so only Layers 1 and 3 run.
 pipeline = Pipeline(
     use_followup=False,
     use_layer2=False,
     use_layer3=True,
 )
 
+
+# ----------------------------------------------------------------- /extract
 
 class ExtractionRequest(BaseModel):
     text: str
@@ -35,6 +51,7 @@ class ExtractionRequest(BaseModel):
         if not value:
             raise ValueError("Text cannot be empty.")
 
+        # Longest description accepted (also the most sent to Gemini).
         if len(value) > 2000:
             raise ValueError(
                 "Text cannot exceed 2000 characters."
@@ -56,6 +73,8 @@ def extract(request: ExtractionRequest) -> dict:
             use_llm=request.use_gemini,
         )
 
+        # Gemini failed or is not configured: the app tells the user that
+        # some wording may not have been recognized.
         layers_run = result.get("layers_run", [])
         result["degraded"] = any(
             layer in {
@@ -80,7 +99,10 @@ def extract(request: ExtractionRequest) -> dict:
         ) from error
 
 
+# ---------------------------------------------------------- /assign-subject
+
 class SubjectRequest(BaseModel):
+    # `result` is the /extract response; `subject` is who it is for.
     result: dict
     subject: Literal["self", "other"]
 
@@ -96,6 +118,8 @@ def assign_subject(request: SubjectRequest) -> dict:
             detail="Updating the symptoms failed.",
         ) from error
 
+
+# --------------------------------------------------------------- /apply-age
 
 class AgeRequest(BaseModel):
     result: dict

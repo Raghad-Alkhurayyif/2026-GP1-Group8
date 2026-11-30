@@ -9,7 +9,8 @@ import '../widgets/sos_button.dart';
 import '../widgets/stroke_background.dart';
 import 'emergency_contact_form_screen.dart';
 
-/// Shows a saved number as +966 5X XXX XXXX.
+/// Spaces a Saudi mobile number as +966 5X XXX XXXX for reading. Any other
+/// number is shown as saved.
 String formatContactPhone(String phone) {
   final match = RegExp(r'^\+966(5\d)(\d{3})(\d{4})$').firstMatch(phone);
   if (match == null) return phone;

@@ -6,6 +6,7 @@ import '../theme/mata_theme.dart';
 import '../widgets/road_scene.dart';
 import 'sign_in_screen.dart';
 
+/// Creates an account: name, date of birth, email and password.
 class SignUpScreen extends StatefulWidget {
   const SignUpScreen({super.key});
 

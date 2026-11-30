@@ -5,6 +5,14 @@ import 'package:phone_numbers_parser/phone_numbers_parser.dart';
 import '../models/emergency_contact.dart';
 import 'contact_exception.dart';
 
+/// Adds, edits, deletes and lists the user's emergency contacts
+/// (users/{uid}/emergencyContacts) and keeps one of them as the default
+/// that receives the SOS alert.
+///
+/// Phone numbers are checked as mobile numbers for the chosen country and
+/// saved in international format (for example +966501234567). Every
+/// Firebase error is turned into a [ContactException] with a message for
+/// the user.
 class EmergencyContactService {
   EmergencyContactService({
     FirebaseAuth? auth,
@@ -15,6 +23,7 @@ class EmergencyContactService {
   final FirebaseAuth _auth;
   final FirebaseFirestore _firestore;
 
+  /// All contacts, the default first, then by name.
   Future<List<EmergencyContact>> getContacts() {
     return _execute(() async {
       final contacts = _contactsCollection();
@@ -70,6 +79,7 @@ class EmergencyContactService {
     });
   }
 
+  /// Saves a new name or number for an existing contact.
   Future<void> updateContact(
     EmergencyContact contact, {
     IsoCode? country,
@@ -102,6 +112,7 @@ class EmergencyContactService {
     });
   }
 
+  /// Deletes a contact. If it was the default, the user then has none.
   Future<void> deleteContact(String id) {
     return _execute(() async {
       final contacts = _contactsCollection();
@@ -125,6 +136,9 @@ class EmergencyContactService {
     });
   }
 
+  /// Makes [id] the only default contact. The default is marked on the
+  /// contact itself (isDefault) and also recorded on the user document
+  /// (defaultEmergencyContactId); both are updated in one transaction.
   Future<void> setDefault(String id) {
     return _execute(() async {
       final contacts = _contactsCollection();
@@ -166,6 +180,7 @@ class EmergencyContactService {
     });
   }
 
+  /// The contact the SOS alert goes to, or null when none is set.
   Future<EmergencyContact?> getDefaultContact() {
     return _execute(() async {
       final snapshot = await _contactsCollection()
@@ -220,6 +235,8 @@ class EmergencyContactService {
     return cleanedName;
   }
 
+  /// Checks [phone] is a valid mobile number for [country] (or a full
+  /// +number) and returns it in international format.
   String _normalizePhone(String phone, IsoCode? country) {
     final cleanedPhone = phone.replaceAll(RegExp(r'[\s().-]'), '');
     if (cleanedPhone.isEmpty) {
@@ -264,6 +281,7 @@ class EmergencyContactService {
     }
   }
 
+  /// Runs a Firestore action and turns its errors into [ContactException]s.
   Future<T> _execute<T>(
     Future<T> Function() action,
   ) async {

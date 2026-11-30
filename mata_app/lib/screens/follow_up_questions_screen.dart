@@ -6,6 +6,9 @@ import '../widgets/stroke_background.dart';
 
 import 'package:flutter/services.dart';
 
+/// Asks what the description left open before the review: who the
+/// assessment is for (with their age), and "which kind?" for a vague
+/// symptom such as "my tummy hurts". Passes the answers to [onContinue].
 class FollowUpQuestionsScreen extends StatefulWidget {
   const FollowUpQuestionsScreen({
     super.key,
@@ -518,8 +521,10 @@ class _FollowUpQuestionsScreenState extends State<FollowUpQuestionsScreen> {
 
 // "Is this symptom present?" is not asked here: the review screen confirms
 // every finding, so asking it twice was redundant.
+/// The two kinds of question this screen asks.
 enum _QuestionType { clarify, confirmSubject }
 
+/// One question, built from the server's result.
 class _FollowUpQuestion {
   const _FollowUpQuestion({
     required this.id,
@@ -536,6 +541,7 @@ class _FollowUpQuestion {
   final String? matchedText;
 }
 
+/// One answer the user can pick.
 class _QuestionOption {
   const _QuestionOption({required this.value, required this.label});
 

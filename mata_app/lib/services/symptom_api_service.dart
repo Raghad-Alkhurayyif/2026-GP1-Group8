@@ -4,9 +4,15 @@ import 'package:http/http.dart' as http;
 
 import 'gemini_preference.dart';
 
+/// Calls the Ma'ta analysis server (mata_server/main.py). Every call gives
+/// up after 15 seconds, and the screen then shows a notice.
 class SymptomApiService {
+  // 10.0.2.2 is the computer running the server, as seen from the Android
+  // emulator.
   static const String _baseUrl = 'http://10.0.2.2:8000';
 
+  /// Sends the description and returns the recognized symptoms. The
+  /// user's Gemini choice is sent with it.
   Future<Map<String, dynamic>> extractSymptoms(
     String text,
   ) async {

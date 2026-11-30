@@ -1,83 +1,48 @@
 """
-LOOSE MATCHING - the same words, in a different order, with filler between.
-
-The exact and synonym passes need a phrase to appear contiguously. Real
-sentences do not cooperate:
+Loose matching (Layer 1, pass 4): the words of a lexicon phrase in a
+different order, or with other words between them.
 
     phrase "swollen tonsils"   text "my tonsils look swollen and red"
     phrase "heart racing"      text "my heart keeps racing for no reason"
-    phrase "croaky voice"      text "my voice has gone croaky"
     phrase "heavy periods"     text "my periods are really heavy now"
 
-Every one of those is the user saying exactly what the phrase says. Writing a
-new lexicon entry for each word order is endless; matching on the SET of
-content words within a tight window is not.
+Writing a lexicon entry for every word order is endless, so this pass
+matches the SET of content words inside a short window instead. Guards that
+keep it from over-matching:
 
-Five guards keep it from over-matching. The first three were there from the
-start; the last two were added after the loose matcher produced `hand or finger
-swelling` from "a rash on my hands that itches like crazy; NO SWELLING of my
-lips" - pairing "hands" with a "swelling" that was both in another clause and
-inside a denial.
+  * every content word of the phrase must be present;
+  * they must fall inside a window scaled to the phrase length;
+  * one-word phrases are skipped (the exact pass already covers them);
+  * the window may not cross a clause break (, ; .);
+  * the window may not contain a denial word the phrase itself lacks;
+  * a phrase made only of everyday words is never matched loosely
+    (see GENERIC_WORDS).
 
-  * EVERY content word of the phrase must be present. Not most - all.
-  * They must fall inside a window scaled to the phrase length, so words from
-    two different complaints are never combined.
-  * Phrases with only one content word are skipped - those are already handled
-    by the exact pass, and a one-word "set" match is just a word match.
-  * The window may not contain a clause break (, ; .) - words either side of
-    one belong to two different complaints.
-  * The window may not contain a denial word the phrase itself does not have,
-    or the match swallows the very thing that negates it.
-
-Light suffix stripping is applied, and only here: "itchy" and "itches" have to
-meet, while the exact pass stays strict so that `burning` and `burn` remain
-separable.
-
-A SIXTH GUARD WAS TRIED AND REVERTED, October 2026. The loose matcher pairs
-`feel down` with "i feel little shocks down my spine" and records DEPRESSION -
-also on "i feel the swelling going down" and "i feel better lying down". The
-window limit cannot separate those from "my periods are really heavy now",
-because both put two words between the phrase's words; what differs is whether
-those words are filler or another symptom.
-
-Requiring the gap to be grammatical filler fixed all four false positives and
-kept the four cases this matcher exists for, but cost 6 of the 173 regression
-sentences and 4 points of gold-set recall, because the filler list cannot be
-written by hand without excluding ordinary English. It was reverted rather than
-tuned: the gold set had already been scored by then, so every further
-adjustment would have been fitted to data that is spent. The false positive is
-reported as a limitation in the project report instead.
-
-If it is picked up again, the thing to try is a real stopword list rather than
-a hand-written one, measured against all four gates before anything else.
+Light suffix stripping is applied here only, so "itchy" meets "itches",
+while the exact pass stays strict.
 
 Owner: Aljoury.
 """
 
-# Deliberately short. Dropping too much turns a two-word phrase into a
+# Kept short on purpose: dropping too much turns a two-word phrase into a
 # one-word one, which is then skipped.
 STOPWORDS = {
     "my", "the", "a", "an", "is", "are", "am", "was", "were", "i", "in", "of",
     "and", "to", "it", "its", "has", "have", "had", "been", "be", "that",
     "this", "for", "with", "on", "at", "when", "so", "very", "really", "me",
     "or", "any", "some", "there", "here", "ive", "im",
-    # Possessives are filler. Without these, "tugging at HIS ear" cannot meet
-    # the phrase "tugging at HER ear".
+    # Possessives, so "tugging at HIS ear" meets "tugging at HER ear".
     "his", "her", "their", "your", "our", "hers", "theirs",
-    # Pure filler. "spotting WHILE pregnant" could not meet "spotting and im
-    # 10 weeks pregnant" until these were dropped.
+    # Filler, so "spotting while pregnant" meets "spotting and im 10 weeks
+    # pregnant".
     "while", "during", "lately", "constantly", "quite",
     "about", "every", "all",
-    # NOT "lot" or "bit" - those carry quantity. Dropping "lot" reduced
-    # "drinking a lot of water" to {drink, water}, which then matched "I can
-    # still DRINK WATER" and recorded thirst for someone saying the opposite.
+    # "lot" and "bit" are NOT here: they carry quantity, and dropping "lot"
+    # made "drinking a lot of water" match "I can still drink water".
 }
 
-# A loose match may not reach across these: they end a clause, and words from
-# two different clauses are two different complaints. "a rash on my hands that
-# itches like crazy ; NO SWELLING of my lips" produced `hand or finger
-# swelling` by pairing "hands" with a "swelling" that was both in another
-# clause and inside a denial.
+# A loose match may not reach across these, because words from two clauses
+# belong to two different complaints.
 CLAUSE_BREAKS = {",", ";", "."}
 
 # Nor may it swallow a denial word that its own phrase does not contain.
@@ -85,43 +50,21 @@ NEGATORS_IN_TEXT = {"no", "not", "cannot", "never", "without", "nothing"}
 
 SCORE_LOOSE = 0.78
 
-# A SEVENTH GUARD, October 2026 - the one the sixth was reaching for.
-#
-# The sixth guard asked whether the words BETWEEN a phrase's words were
-# filler. That is unanswerable without a frequency list, which is why it was
-# reverted. This guard asks a different and much easier question: are the
-# phrase's OWN words distinctive enough to be worth matching loosely at all?
-#
-# `seeing things` matched "can you SEE the last THING i typed" and recorded
-# DELUSIONS OR HALLUCINATIONS for somebody asking whether their message
-# arrived. `feel down` matched "i feel little shocks DOWN my spine", "i feel
-# the swelling going DOWN" and "i feel better lying DOWN" and recorded
-# DEPRESSION three times. All four are the same failure: every content word in
-# the phrase is a generic English word, so the pair carries no clinical signal
-# on its own and the idiom's meaning lives entirely in the adjacency that
-# loose matching is designed to ignore.
-#
-# Contrast the four cases this matcher exists for - `heavy periods`,
-# `spotting while pregnant`, `tugging at her ear`, `hearing voices`. Each has
-# at least one word a person would only use about a body or a symptom:
-# period, pregnant, ear, voice. That asymmetry is the whole rule.
-#
-# So: refuse to loose-match a phrase when EVERY one of its content words is
-# generic. Applied mechanically across the lexicon at index-build time, never
-# per sentence - the criterion is a property of the phrase, so it cannot be
-# fitted to a particular false positive.
-#
-# Exact matching is untouched. "i am seeing things" and "i feel down" still
-# match, because they match exactly. Only the fuzzy-across-a-gap path closes.
+# Everyday words with no clinical meaning on their own. A phrase whose
+# content words are ALL in this set is not matched loosely, because its
+# meaning depends on the words being next to each other: `seeing things`
+# would match "can you see the last thing i typed". A phrase with at least
+# one body or symptom word (`heavy periods`, `hearing voices`) is kept.
+# Exact matching is unaffected: "i am seeing things" still matches exactly.
 GENERIC_WORDS = {
-    # Generic perception and cognition verbs.
+    # Perception and cognition verbs.
     "see", "saw", "look", "watch", "hear", "listen", "feel", "think", "know",
     "notice", "seem", "sound", "tell", "say", "ask", "wonder",
-    # Generic action verbs.
+    # Action verbs.
     "go", "goe", "come", "get", "got", "make", "take", "put", "give", "keep",
     "let", "turn", "do", "doe", "did", "use", "want", "need", "try", "start",
     "stop", "happen", "bother", "last", "stay",
-    # Generic nouns and adverbs that carry no clinical content.
+    # Nouns and adverbs with no clinical content.
     "thing", "stuff", "bit", "time", "day", "way", "kind", "sort", "lot",
     "down", "up", "out", "off", "over", "back", "away", "around", "again",
     "much", "many", "more", "most", "less", "well", "better", "worse",
@@ -132,13 +75,7 @@ GENERIC_WORDS = {
 
 
 def loose_unsafe(phrase):
-    """
-    True when a phrase must not be matched loosely - see GENERIC_WORDS above.
-
-    A phrase qualifies only if EVERY content word is generic. One distinctive
-    word is enough to keep it, which is why `hearing voices` survives and
-    `hearing things` does not.
-    """
+    """True when every content word of `phrase` is generic (see above)."""
     cw = [stem(w) for w in content_words(phrase)]
     return bool(cw) and all(w in GENERIC_WORDS for w in cw)
 
@@ -153,21 +90,20 @@ def stem(word):
 
 
 def content_words(phrase):
+    """The words of `phrase` that are not STOPWORDS."""
     return [w for w in phrase.split() if w not in STOPWORDS]
 
 
 class LooseMatcher:
     def __init__(self, phrases):
         """`phrases` maps a normalised phrase -> (column, kind)."""
-        self.index = []           # (stem set, phrase, column, n content words)
-        self.refused = []         # phrases held back by the seventh guard
+        self.index = []           # (stem set, phrase, column, n content words, own negator)
+        self.refused = []         # phrases refused by the generic-words rule
         for p, (col, _kind) in phrases.items():
             cw = content_words(p)
             if len(cw) < 2:
                 continue
-            # Seventh guard. Kept as a list rather than dropped silently, so
-            # `python3 -c "...LooseMatcher(...).refused"` shows exactly which
-            # phrases lost their loose path and the choice stays auditable.
+            # Kept as a list so the refused phrases can be inspected.
             if loose_unsafe(p):
                 self.refused.append((p, col))
                 continue
@@ -229,7 +165,7 @@ class LooseMatcher:
             return None
 
         # Anchor on the rarest stem, then take the nearest occurrence of each
-        # other stem. Cheap, and good enough for phrases of two to five words.
+        # other stem. Good enough for phrases of two to five words.
         anchor_i = min(range(len(options)), key=lambda k: len(options[k]))
         best = None
         for a in options[anchor_i]:
@@ -250,45 +186,3 @@ class LooseMatcher:
             if best is None or (hi - lo) < (best[1] - best[0]):
                 best = (lo, hi)
         return best
-
-
-if __name__ == "__main__":
-    import csv
-    import sys
-    from pathlib import Path
-
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from normalize import normalize
-
-    data = Path(__file__).resolve().parent.parent / "data"
-    phrases = {}
-    with open(data / "vocabulary.csv", newline="", encoding="utf-8-sig") as f:
-        for r in csv.DictReader(f):
-            if r["keep"] == "1" and r["alive"] == "1":
-                phrases[normalize(r["column"])] = (r["column"], "exact")
-    with open(data / "lexicon.csv", newline="", encoding="utf-8-sig") as f:
-        for r in csv.DictReader(f):
-            if r["status"] == "active":
-                phrases.setdefault(normalize(r["phrase"]), (r["column"], "synonym"))
-
-    M = LooseMatcher(phrases)
-    print(f"{len(M.index)} multi-word phrases indexed\n")
-
-    cases = [
-        ("my tonsils look swollen and red", "swollen or red tonsils"),
-        ("my heart keeps racing for no reason", "palpitations"),
-        ("my voice has gone croaky", "hoarse voice"),
-        ("my periods are really heavy now", "heavy menstrual flow"),
-        ("my nails have gone ridged and brittle", "irregular appearing nails"),
-        ("my scalp is so itchy", "itchy scalp"),
-        ("i have zero energy", "fatigue"),
-        ("the weather has been awful", "(nothing)"),
-        ("i work night shifts and have two kids", "(nothing)"),
-    ]
-    for text, expect in cases:
-        n = normalize(text)
-        hits = M.match(n)
-        got = sorted({c for _, _, c, _, _ in hits}) or ["(nothing)"]
-        mark = "ok " if expect in got or (expect == "(nothing)" and got == ["(nothing)"]) else "  ?"
-        print(f"{mark} {text!r}")
-        print(f"      -> {got}")

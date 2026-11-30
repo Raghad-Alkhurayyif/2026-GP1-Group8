@@ -13,6 +13,7 @@ const Set<String> noLineReasons = {
   'no_sim',
 };
 
+/// The result of preparing or sending one SOS alert.
 class SosResult {
   const SosResult({
     required this.outcome,
@@ -34,14 +35,13 @@ class SosResult {
   /// Whether the message carried a map link (PBI-24, AC 1).
   final bool locationIncluded;
 
-  bool get wasSent => outcome == SosOutcome.sent;
-
   @override
   String toString() =>
       'SosResult(${outcome.name}, $contactName, location: $locationIncluded)';
 }
 
-/// Sends the emergency SMS. Deem's package (PBI-20, PBI-21) implements this.
+/// Sends the emergency SMS. [AndroidSmsSender] (android_sms_sender.dart)
+/// implements it on the phone (PBI-20, PBI-21).
 ///
 /// The SOS controller calls [send] once when the countdown ends or the user
 /// presses "Send now", and again only if the user presses Retry. It never
@@ -64,11 +64,12 @@ abstract class SosSender {
   /// Freezes a recipient and resolves permission/SIM without dispatching.
   /// Null means ready; a result means preparation failed.
   Future<SosResult?> prepare(EmergencyContact contact);
+  /// Sends the alert to the prepared contact.
   Future<SosResult> send({required LocationResult location});
 }
 
-/// Stand-in until the real sender is ready, so the SOS screens can be built
-/// and tried. It sends nothing.
+/// Test stand-in that sends nothing, used when the app is run with
+/// --dart-define=SOS_TEST_MODE=true (see sos_setup.dart).
 class StubSosSender implements SosSender {
   StubSosSender({
     this.outcome = SosOutcome.sent,

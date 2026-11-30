@@ -1,118 +1,86 @@
-# Ma'ta — NLP component
+# Ma'ta: NLP component
 
-**GP 1448, Sprint 1.** Free-text patient complaint → symptoms, each with a
-status, plus red flags, modifiers, the follow-up questions worth asking, and a
-327-column feature vector for the condition model that Sprint 2 will train.
+Turns the user's free-text symptom description into the symptoms the
+condition model understands (the 327 symptom columns of the dataset), each
+with a status, plus red flags, severity and timing details, and the
+questions the app should ask on the review screen.
 
-Owner: Aljoury Alreemi. 20 files, 840 KB, no installation required.
+The server (`mata_server/main.py`) is the only caller:
 
 ```python
-from pipeline import Pipeline
+from mata_nlp.pipeline import Pipeline
 
-p = Pipeline()                      # load once, at application startup
+p = Pipeline(use_followup=False, use_layer2=False, use_layer3=True)
 out = p.run("my chest feels tight and i have no cough")
 ```
 
-```
-out["symptoms"]   [{"column": "chest tightness", ...}]
-out["negated"]    [{"column": "cough", ...}]
-out["red_flags"]  [{"column": "chest tightness", "level": "EMERGENCY", ...}]
-```
+## Folder layout
+
+| path | what it is |
+|---|---|
+| `pipeline.py` | the `Pipeline` class: runs the layers in order |
+| `src/layer1_lexicon.py` | Layer 1: spelling, exact / synonym / composed / loose matching |
+| `src/normalize.py` | text normalisation and negation scope |
+| `src/fuzzy_match.py` | word-level spelling correction |
+| `src/loose_match.py` | matching a phrase's words in any order |
+| `src/context_assess.py`, `src/local_context.py`, `src/patient_context_rules.py` | context: denied, somebody else's, past, uncertain (ConText with patient-language rules) |
+| `src/subject.py` | whose symptom it is, and the view for the person assessed |
+| `src/modifiers.py` | severity, onset, duration, progression |
+| `src/layer3_llm.py` | Layer 3: Gemini fallback for wording Layer 1 missed |
+| `src/layer2_embed.py` | Layer 2: embedding retrieval, built and rejected, not used |
+| `src/followup.py` | follow-up questions, waiting for the Sprint 3 model |
+| `src/vocab_utils.py` | shared vocabulary helpers |
+| `data/vocabulary.csv` | the 327 columns, with families, red flags and age ranges |
+| `data/lexicon.csv` | 1,712 lay phrases mapped to columns |
+| `data/compositional.csv` | body sites and sensations for composed matches |
+| `data/display_labels.csv` | plain words shown to the user for each column |
+| `data/english_words.txt.gz` | English word list that protects correct words from spelling correction (SCOWL, see `SCOWL-NOTICE.txt`) |
+| `data/Mata_model.ipynb`, `data/classifier.joblib` | the condition model notebook and the trained model |
 
 ## What comes back
 
 | field | what it holds |
 |---|---|
-| `symptoms` | the patient has it now |
-| `negated` | the patient says they do **not** have it |
-| `excluded` | real mentions that are not current complaints — past, somebody else's, age-impossible |
-| `confirm` | the patient is unsure; one yes/no question resolves it |
-| `clarify` | the wording names a family of columns, not one; carries the question to ask |
+| `symptoms` | the user has it now |
+| `negated` | the user says they do **not** have it |
+| `excluded` | real mentions that are not current complaints: past, somebody else's, wrong age |
+| `confirm` | the user sounds unsure; one yes/no question settles it |
+| `clarify` | the wording names a group of columns, not one ("my tummy hurts"); carries the question to ask |
 | `red_flags` | `EMERGENCY` or `URGENT_24H`, with the reason |
-| `modifiers` | severity, onset, duration, attached to the nearest symptom |
-| `next_step` | **absent** in Sprint 1 — see **Scope** below |
-| `confirm_subject` | true when the complaint may be about somebody else |
-| `unmatched` | text no layer could place — what Layer 2 and 3 receive. Fragments, not sentences: fine as layer input, not fit to show a person |
+| `modifiers` | severity, onset, duration and progression, attached to the nearest symptom |
+| `confirm_subject` | true when the text may be about somebody else |
+| `unmatched` | text no layer could place |
+| `layers_run` | which layers ran and what they did, for example `llm:+1` or `llm:failed` |
 
-Every finding in `symptoms`, `negated`, `excluded`, `confirm` and `red_flags`
-also carries:
+Each finding also has `display` (plain words for the column), `matched_text`
+(the user's own words), `layer` (`lexicon` or `llm`) and `subject` (`self`,
+`other`, `both` or `unknown`).
 
-| field | |
-|---|---|
-| `display` | plain words for the same thing: "head cold", "black poo", "tingly" where `column` says `coryza`, `melena`, `paresthesia`. **Which one to render depends on who is reading.** A clinician's assessment should show `column` — the clinical term is the precise one and belongs in a medical record. Buttons, chips and anything the patient reads should show `display`, because nobody taps "melena". |
-| `matched_text` | the patient's own words that produced this finding. Show it beside the clinical term — "melena ← *black sticky stool*" lets a clinician verify the interpretation without re-reading the whole complaint. |
-| `layer` | `lexicon` or `llm`: whether the phrase was matched directly or inferred by the language model. The three display tiers belong here: *in the patient's words* / *patient confirmed when asked* / *inferred, not stated directly*. |
-| `subject` | whose finding it is: `self` (the user), `other` (the person they wrote about), `both`, or `unknown` when the text names someone else and gives no clue for this finding. |
+`next_step` (follow-up questions) is added only when a condition model and
+the follow-up table are loaded; the server does not do this yet.
 
-A `clarify` entry carries `candidate_displays` alongside `candidates`, for the
-buttons.
+## The layers
 
-When `confirm_subject` is true the app asks who the assessment is for, then
-calls `p.for_subject(out, "self")` or `p.for_subject(out, "other")` (the
-server's `POST /assign-subject`). That keeps only the chosen person's
-findings: "my sister has a fever but I don't, I only feel hot" answered *for
-me* keeps `feeling hot` and records `fever` as denied; answered *for my
-sister* it keeps only `fever`. `unknown` findings are kept either way, and
-whatever is left out comes back in `set_aside` so the review screen can show
-it and let the user correct us. See
-`src/subject.py`.
+1. **Lexicon and context rules.** Deterministic and offline. Spelling is
+   corrected word by word, then a column is reached by its own name, a
+   synonym, a body site plus a sensation, or a loose match. Each match is
+   then judged in context by the ConText algorithm over a rule table written
+   for patient language.
+2. **Embedding retrieval.** Built, calibrated and rejected on its
+   measurements; switched off.
+3. **Gemini fallback.** Runs on the server only when Layer 1 leaves text
+   unmatched and the user has not turned Gemini off. It needs
+   `GEMINI_API_KEY`. Its findings are validated against the vocabulary and
+   the user's text, and their status is still decided by the context rules.
 
-`feature_vector()` returns the 327-column vector that the condition
-classifier will consume: `1` asserted, `0` denied, `−1` unknown.
+The API key must never ship inside the Android app.
 
-## Scope
+The measured accuracy of each layer is reported in the report's System
+Evaluation chapter.
 
-This component turns free text into that vector. It stops there.
+## Dependencies
 
-**Predicting a condition from the vector is not part of it.** Training that
-model is PBI-16, Sprint 2, and it has not been done, so no trained model ships
-here.
-
-`src/followup.py` is the slot it will plug into. The question-selection logic
-is written, and until a model is supplied the key is simply left out:
-`out` has **no** `next_step` key at all, so read it with
-`out.get("next_step")` rather than `out["next_step"]`. Supplying a model as
-`Pipeline(model=...)` turns it on.
-
-A preliminary classifier was fitted during Sprint 1 while designing that
-interface. It is in the supporting archive under `sprint2_preliminary/`,
-labelled as such, and is **not** the Sprint 2 deliverable.
-
-## The three layers
-
-1. **Lexicon, compositional and fuzzy matching, plus the context engine.**
-   1,712 phrases over 327 live columns, 145 ConText-style rules on four
-   standard axes (negation, experiencer, temporality, certainty) and two of
-   this project's own (dependent, age mismatch). Deterministic and offline.
-2. **Embedding retrieval** — slot present, not enabled. Measured and rejected
-   on evidence: 4 of its top 20 placements were correct.
-3. **Language model fallback (Gemini).** Off by default. `Pipeline(use_layer3=True)`
-   with `GEMINI_API_KEY` in the environment. Adds about 20 points of recall and
-   over-maps symptoms the vocabulary cannot express — see the report.
-
-**The API key must never ship inside the Android app.** Layer 3 runs
-server-side only (NFR-2).
-
-## Measured accuracy
-
-| | lexicon only | + Layer 3 |
-|---|---|---|
-| 240 gold sentences, held-out half — symptom found | 64.1% | 84.3% |
-| 240 gold sentences, held-out half — symptom **and** status correct | 56.2% | 75.2% |
-| 1,250 CADEC patient posts — mention recall | 66.6% | 80.0% |
-| 500 project sentences — correct body system | 88.8% | — |
-| 203 regression sentences | 173/173, no false positives | — |
-
-The held-out half and the development half agree to within half a point on
-status accuracy (75.7% against 75.2%), which is the evidence that nothing is
-fitted to the sentences it was built against.
-
-Tests, evaluation scripts, the frozen answer key and the measurement runbook
-are in the supporting archive, not here. They are what the report cites.
-
-## Optional dependencies
-
-Nothing is required. `rapidfuzz` makes spelling correction faster and
-`medspacy` offers an alternative context engine; both fall back to the
-standard library and the shipped figures are from the fallbacks.
-`google-genai` is needed only for Layer 3.
+Layer 1 itself uses only the Python standard library; `pipeline.py` also
+needs `numpy`, and Layer 3 needs `google-genai` (all in
+`mata_server/requirements.txt`). `rapidfuzz` makes spelling correction
+faster if installed.

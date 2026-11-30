@@ -3,6 +3,10 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 
+/// Saves each symptom assessment in Firestore under
+/// users/{uid}/symptomSubmissions. A submission is created as 'processing'
+/// when the user presses Submit, then marked 'confirmed' with the reviewed
+/// symptoms, or 'failed' if the analysis could not finish.
 class AssessmentService {
   final FirebaseAuth _auth = FirebaseAuth.instance;
   final FirebaseFirestore _firestore = FirebaseFirestore.instance;
@@ -12,6 +16,8 @@ class AssessmentService {
   /// waiting and tell the user, with a TimeoutException.
   static const Duration _timeout = Duration(seconds: 15);
 
+  /// Saves the description as a new 'processing' submission and returns
+  /// its id.
   Future<String> createSymptomSubmission({required String description}) async {
     final user = _auth.currentUser;
     final cleanedDescription = description.trim();
@@ -47,6 +53,8 @@ class AssessmentService {
     return submission.id;
   }
 
+  /// Stores the symptoms the user confirmed on the review screen, who the
+  /// assessment is for, their age and the follow-up details.
   Future<void> completeSymptomSubmission({
     required String submissionId,
     required List<dynamic> symptoms,
@@ -85,6 +93,7 @@ class AssessmentService {
         .timeout(_timeout);
   }
 
+  /// Marks a submission whose analysis could not be completed.
   Future<void> failSymptomSubmission({required String submissionId}) async {
     final user = _auth.currentUser;
 
@@ -107,6 +116,8 @@ class AssessmentService {
         .timeout(_timeout);
   }
 
+  /// Converts the server's symptom entries into the fields saved in
+  /// Firestore. [isAsserted] is false for symptoms the user denied.
   List<Map<String, dynamic>> _prepareSymptoms(
     List<dynamic> symptoms, {
     required bool isAsserted,
@@ -131,6 +142,7 @@ class AssessmentService {
         .toList();
   }
 
+  /// The signed-in user's age in whole years, from their date of birth.
   Future<int> getCurrentUserAge() async {
     final user = _auth.currentUser;
 

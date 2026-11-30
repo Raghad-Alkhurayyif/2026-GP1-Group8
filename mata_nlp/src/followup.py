@@ -1,65 +1,33 @@
 """
-FOLLOW-UP QUESTIONS - decide whether to ask, and what to put in front of the
-person when asking.
+Follow-up questions: decide whether to ask the user for more, and which
+symptoms to suggest when asking.
 
-WHY THIS EXISTS, in numbers measured on this project's own dataset
-(experiments/ has the scripts). Accuracy against how many symptoms the person
-mentioned, at the level the app actually acts on - which clinic:
+Not active yet: the server runs with use_followup=False. It is connected to
+the trained condition model in Sprint 3.
+
+Why ask. Measured on this project's dataset, the share of cases where the
+right clinic is chosen grows with the number of symptoms given:
 
     1 symptom    30%        2 symptoms   64%
     3 symptoms   83%        4 symptoms   91%        all (mean 5.3)   95%
 
-And emergency recall, which is the number that sets the rule:
+so a one-symptom complaint should lead to a question, not a decision.
 
-    1 symptom    12%  (30% with the red-flag override)
-    2 symptoms   45%  (68%)
-    3 symptoms   75%  (88%)
+How it asks. One open question ("What else are you feeling?") with a few
+suggested symptoms beside it. The suggestions are the symptoms the likely
+diseases DISAGREE about most, not the most likely ones, because a symptom
+every candidate shares does not narrow anything down:
 
-At one symptom, seven out of ten true emergencies are missed even with the
-override. So a one-symptom complaint must not produce a decision. It must
-produce a question.
+    probs -> top 20 candidate diseases, weighted by probability
+          -> for each symptom, the weighted variance of P(symptom | disease)
+          -> the four highest, skipping anything already settled
 
-TWO FINDINGS THAT SHAPED THIS FILE, both of which contradicted what I expected:
+P(symptom | disease) is one table (diseases x 327 symptoms) counted from the
+training set, so it does not depend on which model is used. It is built
+by build_theta() into data/symptom_given_disease.npz (pass `train_index` so
+test rows are not counted), or from the command line:
 
-1. A yes/no question is a weak instrument. Asking the single most informative
-   yes/no question moved clinic accuracy 64% -> 66%, and a budget of eight
-   questions saturated at 67%. One more VOLUNTEERED symptom moved it to 83%.
-   The reason is arithmetic: a well-chosen yes/no question still gets "no" 75%
-   of the time, and "no" tells a model that already assumes everything
-   unmentioned is absent almost nothing.
-
-   So the follow-up is an OPEN question - "what else are you feeling?" - with a
-   few chips beside it, not an interrogation.
-
-2. The chips should be scored by DISAGREEMENT, not by likelihood. Four chips
-   chosen as "what is this person most likely to also have" got more taps
-   (33% vs 24%) and produced WORSE decisions (clinic 69% vs 74%), because the
-   symptoms every candidate disease shares do not narrow anything. Chips chosen
-   as "what do the candidates disagree about" get fewer taps and each tap
-   splits the candidate set.
-
-   Which is convenient: the same scoring rule serves the chips and the question,
-   so there is only one mechanism here.
-
-   Measured, from a two-symptom opening, four disagreement-scored chips:
-       clinic 64% -> 74%,  emergency recall 48% -> 62%
-
-HOW IT WORKS
-
-One table: P(symptom | disease), 754 x 327, counted straight off the training
-set. It does not depend on which model is trained, so Khadijah can change
-models freely. Then, per request:
-
-    probs  -> top 20 candidate diseases
-           -> weight each by its posterior
-           -> for each symptom, the weighted variance of P(symptom | disease)
-           -> the four highest, excluding anything already said
-
-That is the whole algorithm. No second model, no extra dataset.
-
-REBUILD THE TABLE FROM THE TRAINING SPLIT, not the whole file. The shipped
-table is built from everything, which is fine for a demo and wrong for a
-reported number.
+    python3 src/followup.py build <dataset.csv>
 
 Owner: Aljoury.
 """
@@ -76,26 +44,10 @@ N_CANDIDATES = 20        # how many diseases stay "in play"
 N_HINTS = 4              # chips on the screen
 ASK_BELOW = 0.50         # top-1 posterior under this -> ask instead of answer
 
-# RED FLAGS AS CHIPS - Aljoury's decision, 13 Oct.
-#
-# An earlier version of this file excluded every red-flag column from the chips
-# on the grounds that suggesting a serious symptom to a worried person invites a
-# false yes. That was wrong, and the reason it was wrong is the whole point of
-# the scoring rule: chips are chosen by what the surviving candidate diseases
-# DISAGREE about, not by what is likely or what is alarming. A red flag only
-# reaches the list when answering it genuinely splits the candidates - which is
-# exactly when it is the most useful question anyone could ask. Withholding it
-# then makes the system worse at the only job that matters.
-#
-# What this still does NOT do, and must not:
-#   * offer a red flag because it is COMMON. Prevalence scoring would do that;
-#     disagreement scoring does not, and this was measured - see the module
-#     docstring and experiments/hints.py.
-#   * offer anything on thin evidence. A chip needs a positive disagreement
-#     score, so a symptom every candidate agrees about never appears.
-#
-# Each hint reports whether it is a red flag so the interface can present it in
-# the same neutral way as the others rather than with alarm.
+# Red-flag symptoms may appear as suggestions. A suggestion is chosen only
+# when the candidate diseases disagree about it, so a red flag appears when
+# asking about it really separates them, never just because it is common.
+# Each hint says whether it is a red flag so the app can show it neutrally.
 
 
 # --------------------------------------------------------------- build the table
@@ -169,17 +121,9 @@ class FollowUp:
         self.columns = [str(c) for c in z["columns"]]
         self.index = {c: i for i, c in enumerate(self.columns)}
 
-        # The one canonical escalation list, read from the vocabulary rather
-        # than hand-written here. See src/add_red_flags.py.
-        #
-        # The age ranges are read in the same pass, and for the same reason:
-        # Layer 1 removes a symptom that cannot apply at the patient's age,
-        # and this selection had no idea the rule existed. Offering an
-        # impossible symptom is not merely a wasted question - `irritable
-        # infant` is ages 0 to 3 AND an URGENT_24H red flag, so an
-        # eleven-year-old could be offered it, tap it, and have the urgency
-        # level raised on a symptom that cannot apply to them. Thirteen of the
-        # 327 columns carry a range and three of those are red flags.
+        # Red flags and age ranges, read from the vocabulary. The age ranges
+        # stop a symptom that cannot apply at the patient's age (`irritable
+        # infant` for an 11-year-old) from being suggested.
         self.red_flags = {}
         self.age_range = {}
         try:
@@ -272,18 +216,15 @@ class FollowUp:
         """
         What the app should do next.
 
-        Two rounds at most: the measurements showed questioning saturating
-        after about three questions, so a third round buys nothing and costs
-        the person's patience.
+        "action" is one of:
+            escalate   an EMERGENCY red flag matched: stop asking, because
+                       nothing the user adds can lower the urgency
+            decide     the model is confident enough to answer
+            fall_back  two rounds were asked already; answer anyway
+            ask        show `prompt` with the suggested `hints`
 
-        `emergency` short-circuits the whole thing. When an EMERGENCY red flag
-        has already matched - in the original text or on an asserted symptom -
-        the answer is not in doubt and the person needs to be sent to care, so
-        asking them "what else are you feeling?" is both useless and unsafe.
-        Nothing they add can lower the level, because the urgency engine keeps
-        the most urgent level found and never lowers it, so the only effect of
-        asking would be delay. This was specified in the component design
-        before it existed here, and the design was right.
+        Two rounds at most, because extra questions stopped helping after
+        about three.
         """
         np = self.np          # numpy is loaded lazily and held on self
         p = np.asarray(probs, dtype=np.float64).ravel()
@@ -311,9 +252,8 @@ class FollowUp:
             "disease": self.diseases[top] if top >= 0 else None,
             "confidence": round(float(p.max()), 3) if p.size else 0.0,
             "hints": self.hints(p, known, age=age),
-            # Open, not closed. This wording is deliberately a memory jog and
-            # not a claim about what the person has - see the README note on
-            # suggestibility.
+            # An open question, worded as a reminder rather than a claim
+            # about what the person has.
             "prompt": "What else are you feeling?",
         }
 
@@ -325,47 +265,3 @@ if __name__ == "__main__":
             raise SystemExit(1)
         build_theta(sys.argv[2])
         raise SystemExit(0)
-
-    import numpy as np
-
-    fu = FollowUp()
-    print(f"table: {len(fu.diseases)} diseases x {len(fu.columns)} symptoms")
-    print(f"ask when top-1 confidence < {ASK_BELOW}\n")
-
-    # Stand in for the classifier: put the weight on a few plausible diseases.
-    def posterior(*weighted):
-        p = np.full(len(fu.diseases), 1e-9)
-        for name, mass in weighted:
-            hits = [i for i, d in enumerate(fu.diseases) if name in d.lower()]
-            for i in hits:
-                p[i] = mass / len(hits)
-        return p / p.sum()
-
-    cases = [
-        ("a chesty, breathless complaint",
-         posterior(("asthma", .22), ("pneumonia", .20), ("bronchitis", .18),
-                   ("chronic obstructive", .12)),
-         ["shortness of breath", "cough"]),
-        ("a confident one",
-         posterior(("common cold", .93), ("acute sinusitis", .04)),
-         ["coryza", "sneezing", "sore throat"]),
-        ("a vague abdominal complaint",
-         posterior(("gastritis", .14), ("gastroesophageal", .13),
-                   ("appendicitis", .11), ("cholecystitis", .10),
-                   ("irritable bowel", .10), ("gastroenteritis", .09)),
-         ["sharp abdominal pain"]),
-    ]
-    for title, p, known in cases:
-        step = fu.next_step(p, known)
-        print(f"{title}")
-        print(f"   known      : {known}")
-        print(f"   top guess  : {step['disease']}  (confidence {step['confidence']})")
-        print(f"   action     : {step['action'].upper()}")
-        if step["hints"]:
-            print(f"   prompt     : \"{step['prompt']}\"")
-            print("   chips      : " + "   ".join(
-                f"[ {h['display']} ]" for h in step["hints"]))
-            print("                " + ", ".join(
-                f"{h['column']} (expected {h['expected']})"
-                for h in step["hints"]))
-        print()
