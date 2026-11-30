@@ -44,8 +44,9 @@ class SosResult {
 /// implements it on the phone (PBI-20, PBI-21).
 ///
 /// The SOS controller calls [send] once when the countdown ends or the user
-/// presses "Send now", and again only if the user presses Retry. It never
-/// calls it after a cancel or an interruption.
+/// presses "Send now", and again only if the user presses Try Again or, when
+/// the phone could not confirm the alert, Send Again. It never calls it after
+/// a cancel or an interruption unless the user then presses Send Now.
 ///
 /// [location] has already been fetched within the 5-second limit while the
 /// countdown was running, so [send] does not need to wait for a fix. When

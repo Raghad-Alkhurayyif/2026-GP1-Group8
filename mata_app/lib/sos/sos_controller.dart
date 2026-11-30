@@ -101,6 +101,12 @@ class SosController extends ChangeNotifier with WidgetsBindingObserver {
   EmergencyContact? _contact;
   bool _waitingToDispatch = false;
 
+  /// True when the user pressed "Send now" on the stopped screen or "Send
+  /// Again" on the unconfirmed screen: the alert goes as soon as it is
+  /// ready, with no second countdown, because the user has just asked for
+  /// it.
+  bool _sendWithoutCountdown = false;
+
   SosPhase _phase = SosPhase.idle;
   int _secondsLeft = 0;
   String? _contactName;
@@ -153,7 +159,9 @@ class SosController extends ChangeNotifier with WidgetsBindingObserver {
   }.contains(_phase);
 
   /// Called when the SOS button is pressed.
-  Future<void> activate() async {
+  Future<void> activate() => _activate(withoutCountdown: false);
+
+  Future<void> _activate({required bool withoutCountdown}) async {
     if (_disposed) return;
     if (_phase != SosPhase.idle &&
         _phase != SosPhase.finished &&
@@ -168,6 +176,7 @@ class SosController extends ChangeNotifier with WidgetsBindingObserver {
     _contactName = null;
     _contact = null;
     _waitingToDispatch = false;
+    _sendWithoutCountdown = withoutCountdown;
     _startObserving();
     _setPhase(SosPhase.checking);
 
@@ -322,6 +331,14 @@ class SosController extends ChangeNotifier with WidgetsBindingObserver {
     // Start the fix now so it overlaps the countdown. It is bounded by the
     // 5-second limit and never throws.
     _pendingLocation = _location.getCurrentLocation();
+    if (_sendWithoutCountdown) {
+      // The user has just asked to send: no second countdown, and from
+      // here it can no longer be cancelled, as after a countdown ends.
+      _secondsLeft = 0;
+      _setPhase(SosPhase.sending);
+      _send(run);
+      return;
+    }
     _expectedLocationProblem = await _knownLocationProblem();
     if (run != _run) return;
 
@@ -379,6 +396,39 @@ class SosController extends ChangeNotifier with WidgetsBindingObserver {
     _setPhase(SosPhase.cancelled);
   }
 
+  /// The "Send now" control on the screen shown after leaving the app
+  /// stopped the countdown. Runs the same checks as a first press, but
+  /// sends as soon as the alert is ready instead of counting down again,
+  /// because the user has just chosen to send.
+  Future<void> sendNowAfterInterruption() async {
+    if (_phase != SosPhase.cancelled ||
+        _cancelReason != SosCancelReason.interrupted) {
+      return;
+    }
+    await _activate(withoutCountdown: true);
+  }
+
+  /// Whether "Send Again" is offered: the phone could not confirm whether
+  /// the alert went out, so only the user can decide to send it again.
+  bool get canSendAgain =>
+      _phase == SosPhase.finished &&
+      (_result?.outcome == SosOutcome.unknown ||
+          _result?.outcome == SosOutcome.partial);
+
+  /// The "Send Again" control after an unconfirmed or partial alert. Sends
+  /// a new alert to the same contact without a second countdown. The app
+  /// never does this by itself: the first message may already have
+  /// arrived, so a second one is the user's choice.
+  Future<void> sendAgain() async {
+    if (!canSendAgain || _contact == null) return;
+    final run = ++_run;
+    _result = null;
+    _sendWithoutCountdown = true;
+    _startObserving();
+    if (!await _prepareSms(run)) return;
+    await _startCountdown(run);
+  }
+
   /// Retry is explicit and only allowed after a known pre-dispatch failure.
   Future<void> retry() async {
     if (_phase != SosPhase.finished || _result?.retryAllowed != true) return;
@@ -392,24 +442,28 @@ class SosController extends ChangeNotifier with WidgetsBindingObserver {
     }
     final run = ++_run;
     _result = null;
+    _sendWithoutCountdown = false;
     _startObserving();
     if (!await _prepareSms(run)) return;
     await _prepareLocation(run);
   }
 
+  /// Counting down, or already showing "sending" because the user asked to
+  /// send without a countdown.
+  bool get _readyToDispatch =>
+      _phase == SosPhase.countingDown ||
+      (_sendWithoutCountdown && _phase == SosPhase.sending);
+
   /// Waits for the location fix, then hands the alert to the sender.
   Future<void> _send(int run) async {
-    if (run != _run ||
-        _disposed ||
-        _waitingToDispatch ||
-        _phase != SosPhase.countingDown) {
+    if (run != _run || _disposed || _waitingToDispatch || !_readyToDispatch) {
       return;
     }
     _waitingToDispatch = true;
 
     final location = await (_pendingLocation ?? _location.getCurrentLocation());
     _waitingToDispatch = false;
-    if (run != _run || _disposed || _phase != SosPhase.countingDown) return;
+    if (run != _run || _disposed || !_readyToDispatch) return;
     _pendingLocation = null;
     _lastLocation = location;
     _stopObserving();

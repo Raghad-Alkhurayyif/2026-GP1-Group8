@@ -507,6 +507,14 @@ class _SosScreenState extends State<SosScreen> {
               style: MataButtonStyle.danger,
               onPressed: _callEmergencyServices,
             ),
+            // Only on the user's request: the first message may already
+            // have arrived (PBI-24).
+            if (_controller.canSendAgain)
+              MataButton(
+                label: 'Send Again',
+                style: MataButtonStyle.ghost,
+                onPressed: _controller.sendAgain,
+              ),
             _TextAction(label: 'Close', onTap: _close),
           ],
         );
@@ -598,10 +606,12 @@ class _SosScreenState extends State<SosScreen> {
           'You left the app before the countdown ended, so nothing was '
           'sent.',
       actions: [
+        // One tap sends straight away, without a second countdown
+        // (PBI-22).
         MataButton(
-          label: 'Start SOS Again',
+          label: 'Send Now',
           style: MataButtonStyle.danger,
-          onPressed: _controller.activate,
+          onPressed: _controller.sendNowAfterInterruption,
         ),
         _TextAction(label: 'Close', onTap: _close),
       ],
